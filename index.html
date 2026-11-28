@@ -47,6 +47,8 @@ try {
 } catch (e) { FB = null; FB_ERR = String((e && (e.code || e.message)) || e); console.warn('Firebase non disponibile', e); }
 const ONLINE = !!FB;
 const CL = { uid: null, lastBlob: '', lastPub: '', connH: null, warned: false };
+/* NPC condivisi: npcw/<mappa>/{host, s/<id>, h, k}. Un giocatore (host) fa girare le navi e i mostri, gli altri li vedono e mandano i colpi */
+const NW = { on: false, host: false, key: '', ref: null, hv: null, synced: false, spawning: false, seq: 0, sent: new Map(), leaseAt: 0, claimAt: 0, pubAt: 0, joinAt: 0, qh: null, qk: null };
 /* ============ 1. COSTANTI, MATEMATICA, RUMORE ============ */
 const DEG = Math.PI / 180;
 const ELEV = 35 * DEG;                 // inclinazione camera isometrica
@@ -2435,7 +2437,8 @@ function makeNpc(t, tx, X, Z) {
 }
 
 function spawnNpcs(tex) {
-  if (curMap > 1) { npcReady = true; return; }   // Mappa 3 e 4: nessuna nave (la Mappa 2 ha le sue navi Liv 5–9)
+  if (curMap > 1) { npcReady = true; return; }   // Mappa 3 e 4: nessuna nave
+  if (NW.on && !NW.spawning) { npcReady = true; return; }   // online: le navi le crea l'host (la Mappa 2 ha le sue navi Liv 5–9)
   const ps = [state.x, state.z * SIN_E];
   for (const t of curMap ? MAP2_SPECS : NPC_TYPES) for (let i = 0; i < t.count; i++) {
     for (let k = 0; k < 500; k++) {
@@ -4155,7 +4158,8 @@ function makeNpc3D(t, X, Z) {
   };
 }
 function spawnMonsters() {
-  if (curMap > 1) return;                    // Mappa 3 e 4: nessun mostro
+  if (curMap > 1) return;
+  if (NW.on && !NW.spawning) return;                    // Mappa 3 e 4: nessun mostro
   for (const t of curMap ? MAP2_MONSTERS : MONSTER_TYPES) for (let i = 0; i < t.count; i++) {
     let p = null;
     for (let k = 0; k < (t.minAlive ? 40 : 6) && !p; k++) p = pickSpawn(null);               // più tentativi: la mappa ora ha molti mostri
@@ -4268,8 +4272,9 @@ function stepNpc(n, dt) {
 function updateNpcs(dt) {
   updateCombat(dt);
   if (!npcReady) return;
-  if (bossPending) trySpawnBoss();
-  if (mBossPending) trySpawnMonsterBoss();
+  if (NW.on && !NW.host) {                                                 // online, non host: i boss li evoca l'host (anche i comandi admin)
+    if (bossPending || mBossPending) { NW.ref.child('h').push({ u: CL.uid, c: bossPending ? 'b' : 'm', t: FB.ts }).catch(cloudErr); bossPending = mBossPending = false; }
+  } else { if (bossPending) trySpawnBoss(); if (mBossPending) trySpawnMonsterBoss(); }
   updateSpells(dt); updateStorm(dt); updateBolts(dt);
   updateChests(dt);
   for (const n of npcs) {
@@ -4284,11 +4289,11 @@ function updateNpcs(dt) {
       if (n.dying <= 0) { n.dying = 0; n.dead = true; if (n.boss) n.gone = true; }
       continue;
     }
-    if (n.dead) { n.respawn -= dt; if (n.respawn <= 0) respawnNpc(n); continue; }
+    if (n.dead) { if (!(NW.on && !NW.host)) { n.respawn -= dt; if (n.respawn <= 0) respawnNpc(n); } continue; }
     if (n.t.mboss) { bossMagic(n, dt); continue; }                         // boss mostro: fermo, attacca con la magia
     if (n.still) continue;                                                 // mostro marino: fermo
     if (n.stunT > 0) { n.stunT -= dt; n.v = 0; continue; }                 // stordito: non si muove e non spara
-    if (n.aggro) {                                                         // ti ha colpito: ti spara addosso se sei a tiro (non ti insegue)
+    if (n.aggro && (n.boss || n.hitMe)) {                                  // ti ha colpito: ti spara addosso se sei a tiro (non ti insegue)
       const dist = Math.hypot(state.x - n.x, (state.z - n.z) * SIN_E);
       n.aoeT = n.aoeT === undefined ? 15 : Math.max(0, n.aoeT - dt);       // attacco AOE ogni 15 s
       if (n.t.model === 'boss') {                                          // boss Mappa 1: raffica di 3 colpi ogni 10 s + AOE ogni 15 s
@@ -4312,6 +4317,7 @@ function updateNpcs(dt) {
         }
       }
     }
+    if (NW.on && !NW.host) { nwFollow(n, dt); if (n.seen) fx.wake(n.x, n.z, n.heading, clamp(n.v / VMAX, 0, 1), dt, n.wakeAcc); continue; }   // online: segue la posizione dell'host
     if (n.wait > 0) n.wait -= dt;
     if (!n.aggro && !n.path.length && n.wait <= 0 && !n.queued) { n.queued = true; npcQueue.push(n); }
     stepNpc(n, dt);
@@ -5433,57 +5439,64 @@ function damageNpc(n, amount, crit, who) {
   if (n.dead || n.dying > 0) return;
   floatHit(n, '-' + fmtNum(amount), crit ? 'out crit' : 'out', n.lift, n.topUp);
   n.hitT = 0.3;
+  if (who === 'me') n.hitMe = true;
+  if (NW.on && !NW.host && who === 'me') {                                 // online: i punti vita li gestisce l'host
+    const dealt = Math.min(amount, n.hp); questEvent('dmg', n, dealt); stAdd('dmg', dealt);
+    NW.ref.child('h').push({ u: CL.uid, i: n.id, a: amount, t: FB.ts }).catch(cloudErr);
+    return;
+  }
   const hpPrima = n.hp;
   n.hp = clamp(n.hp - amount, 0, n.maxHp);
   if (who === 'me') { questEvent('dmg', n, hpPrima - n.hp); stAdd('dmg', hpPrima - n.hp); }
-  if (n.boss) { n.dmgBy = n.dmgBy || {}; n.dmgBy[who] = (n.dmgBy[who] || 0) + (hpPrima - n.hp); }
+  const key = who === 'me' && NW.on ? CL.uid : who;                        // danni di ciascun giocatore: base della divisione del premio
+  n.dmgBy = n.dmgBy || {}; n.dmgBy[key] = (n.dmgBy[key] || 0) + (hpPrima - n.hp);
   n.aggro = true; if (n.fireT <= 0) n.fireT = 1.2;                         // colpita: risponde al fuoco
   n.path = []; n.wait = 0;                                                 // e si ferma: niente più rotta di pattugliamento
   if (n.hp <= 0) killNpc(n);
+}
+function killCount(n) {                                                    // contatori per i boss (solo host / partita locale)
+  let bmsg = '';
+  if (n.t.mboss) { mBossAlive = false; monsterKills = 0; bmsg = '☠ ' + n.t.name + ' è stato sconfitto!'; }
+  else if (n.still) { if (!mBossAlive && !mBossPending) { if (++monsterKills >= bossKills()) mBossPending = true; else bmsg = 'Mostri abbattuti: ' + monsterKills + '/' + bossKills() + ' per il boss mostro'; } }
+  else if (n.boss) { bossAlive = false; shipKills = 0; bmsg = '☠ ' + n.t.name + ' è stato affondato!'; }
+  else if (!bossAlive && !bossPending) { shipKills++; if (shipKills >= bossKills()) bossPending = true; else bmsg = 'Navi affondate: ' + shipKills + '/' + bossKills() + ' per il boss'; }
+  return bmsg;
 }
 function killNpc(n) {
   if (selNpc === n) clearSel(false);
   n.aggro = false; n.dying = NPC_SINK; n.sinkK = 0; n.respawn = NPC_RESPAWN; n.path = []; n.v = 0;
   if (n.t.minAlive && npcs.filter(m => m.t === n.t && !m.dead && m.dying <= 0).length < n.t.minAlive) n.respawn = 0;   // mai sotto il minimo: rinasce subito altrove
-  let share = 1;                                                           // boss: la ricompensa è divisa in base ai punti vita tolti da ciascun giocatore
-  if (n.boss) { const d = n.dmgBy || {}, tot = Object.values(d).reduce((a, b) => a + b, 0); share = tot > 0 ? (d.me || 0) / tot : 1; }
+  const d = n.dmgBy || {}, tot = Object.values(d).reduce((a, b) => a + b, 0), sh = {};   // premio diviso in base ai punti vita tolti da ciascun giocatore
+  n.dmgBy = {}; for (const u in d) if (d[u] > 0) sh[u] = +(d[u] / tot).toFixed(4);
+  const bmsg = killCount(n);
+  if (NW.on) { const r = NW.ref.child('k').push({ ti: ALLT.indexOf(n.t), b: n.boss ? 1 : 0, x: Math.round(n.x), z: Math.round(n.z), sh, t: FB.ts }); r.catch(cloudErr); setTimeout(() => r.remove().catch(() => {}), 20000); }
+  else applyKill(n, tot > 0 ? (sh.me || 0) : 1);
+  if (bmsg) bossMsg(bmsg, false);
+  for (let i = 0; i < 14; i++) fx.puff(n.x + (Math.random() - 0.5) * n.t.size * 110, n.z + (Math.random() - 0.5) * 40,
+    (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, 1.5 + Math.random() * 1.2, 14, 50, 0.8);   // gorgoglio
+}
+function applyKill(n, share) {                                             // incassa la propria quota di ricompensa
+  if (!(share > 0)) return;
   const rG = Math.round(n.t.gold * share), rE = Math.round(n.t.ep * share);
-  const rP = n.boss ? Math.round((n.t.pearls || 0) * share) : (!n.still ? n.t.lv : 0);   // navi normali: 1 perla per livello
+  const rP = Math.round((n.boss ? (n.t.pearls || 0) : (!n.still ? n.t.lv : 0)) * share);   // navi normali: 1 perla per livello
   gold += rG; pearls += rP; gainXp(rE); refreshHud();
   questEvent('kill', n, 1);
-  if (share > 0) stAdd(n.t.mboss ? 'mboss' : n.still ? 'mon' : n.boss ? 'boss' : 'npc', 1);
-  let msg = n.t.name + ' affondato!  +' + fmtNum(rG) + ' oro   +' + rE + ' EP' + (rP ? '   +' + fmtNum(rP) + ' perle' : '') + (n.boss && share < 1 ? '   (' + Math.round(share * 100) + '% dei danni)' : '');
-  let bmsg = '', bwarn = false; const lootItems = [];
-  if (n.t.mboss) {                                                         // boss mostro abbattuto
-    mBossAlive = false; monsterKills = 0; bmsg = '☠ ' + n.t.name + ' è stato sconfitto!';
-    const got = share > 0 ? mbossLoot(n) : []; if (got.length) { msg += '   ' + got.map(g => '+' + g.name).join('  '); lootItems.push(...got); }
-  } else if (n.still) {                                                    // mostri: contano per il boss mostro
-    if (!mBossAlive && !mBossPending) {
-      if (++monsterKills >= bossKills()) mBossPending = true;
-      else bmsg = 'Mostri abbattuti: ' + monsterKills + '/' + bossKills() + ' per il boss mostro';
-    }
-  } else if (n.boss) {                                                     // boss nave affondato: il conteggio riparte da zero
-    bossAlive = false; shipKills = 0; bmsg = '☠ ' + n.t.name + ' è stato affondato!';
-  } else if (!n.still && !bossAlive && !bossPending) {                     // contano solo le navi, non i mostri
-    shipKills++;
-    if (shipKills >= bossKills()) bossPending = true;
-    else bmsg = 'Navi affondate: ' + shipKills + '/' + bossKills() + ' per il boss';
-  }
-  if (n.boss && ME && share > 0 && Math.random() < FRAG_CHANCE[curMap]) {      // drop raro: un Frammento di BOSS
+  stAdd(n.t.mboss ? 'mboss' : n.still ? 'mon' : n.boss ? 'boss' : 'npc', 1);
+  let msg = n.t.name + ' affondato!  +' + fmtNum(rG) + ' oro   +' + rE + ' EP' + (rP ? '   +' + fmtNum(rP) + ' perle' : '') + (share < 1 ? '   (' + Math.round(share * 100) + '% dei danni)' : '');
+  const lootItems = [];
+  if (n.t.mboss) { const got = mbossLoot(n); if (got.length) { msg += '   ' + got.map(g => '+' + g.name).join('  '); lootItems.push(...got); } }
+  if (n.boss && ME && Math.random() < FRAG_CHANCE[curMap]) {               // drop raro: un Frammento di BOSS
     ME.frag = ++bossFrag; DB.set('sor_acc', ACC); refreshHud(); msg += '   +1 Frammento di BOSS!'; lootItems.push({ name: 'Frammento di BOSS', img: FRAG_IMG, col: '#ffe27a' });
   }
   rewardMsg((msg + xpNote).replace(/\s{3,}/g, '   ').trim()); xpNote = '';
   if (lootItems.length) showLootPopup(lootItems);
-  if (bmsg) bossMsg(bmsg, bwarn);
-  for (let i = 0; i < 14; i++) fx.puff(n.x + (Math.random() - 0.5) * n.t.size * 110, n.z + (Math.random() - 0.5) * 40,
-    (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, 1.5 + Math.random() * 1.2, 14, 50, 0.8);   // gorgoglio
 }
 function respawnNpc(n) {
   const p = pickSpawn(n);
   if (!p) { n.respawn = 2; return; }                                       // nessun punto libero: riprova tra poco
   n.x = p[0]; n.z = p[1]; n.hp = n.maxHp; n.shownHp = -1; n.heading = npcRng() * PI2; n.v = 0; n.turn = 0; n.path = [];
   n.wait = 1 + npcRng() * 2; n.rot = 0; if (n.mat) { n.mat.opacity = 1; n.mat.color.setRGB(1, 1, 1); }
-  n.sinkK = 0; n.hitT = 0; n.dead = false; n.dying = 0; n.aggro = false; n.sel = false; n.fireT = 0;
+  n.sinkK = 0; n.hitT = 0; n.dead = false; n.dying = 0; n.aggro = false; n.sel = false; n.fireT = 0; n.hitMe = false; n.dmgBy = {};
 }
 function pickSpawn(self) {
   const ps = [state.x, state.z * SIN_E];
@@ -6945,6 +6958,110 @@ function netFrame(dt) {
   }
 }
 
+
+/* ---------- NPC CONDIVISI: navi, mostri e boss sono gli stessi per tutti i capitani della mappa ---------- */
+const ALLT = [...new Set([...NPC_TYPES, ...MONSTER_TYPES, ...MAP2_SPECS, ...MAP2_MONSTERS, BOSS_TYPE, BOSS2_TYPE, ...MBOSS_TYPES])].filter(Boolean);
+function nwDrop(n) { if (selNpc === n) clearSel(false); if (n.obj) scene.remove(n.obj); if (n.sprite) scene.remove(n.sprite); n.root.remove(); n.ring.remove(); const i = npcs.indexOf(n); if (i >= 0) npcs.splice(i, 1); }
+function nwWipe() { selNpc = null; npcQueue.length = 0; for (const g of [...npcs]) nwDrop(g); bossPending = mBossPending = bossAlive = mBossAlive = false; }
+function nwMake(ti, id, x, z, boss) {
+  const t = ALLT[ti], n = t.model ? makeNpc3D(t, x, z) : makeNpc(t, npcTex[t.key], x, z);
+  n.id = id; n.nx = x; n.nz = z; n.nh = n.heading; n.dmgBy = {};
+  if (boss) {
+    n.boss = true; n.gone = false; if (!t.mboss) { n.vmax = VMAX * 0.6; n.topUp = 180 * t.size * COS_E; }
+    const tag = document.createElement('div'); tag.textContent = t.mboss ? 'BOSS MOSTRO' : 'BOSS';
+    tag.style.cssText = 'font-weight:900;font-size:15px;letter-spacing:3px;color:' + (t.mboss ? '#7ff6ff' : '#ff4a3d') + ';text-align:center;text-shadow:0 0 4px #000,0 1px 2px #000';
+    n.root.prepend(tag); if (NW.synced) bossMsg('⚠ ' + t.name + (t.mboss ? ' emerge dagli abissi!' : ' è apparso!'), true, 5000);
+  }
+  npcs.push(n); return n;
+}
+function nwFollow(n, dt) {                                                 // interpolazione verso la posizione dell'host
+  if (n.nx === undefined) return;
+  const k = Math.min(1, dt * 6), e = angleDiff(n.nh, n.heading);
+  n.x += (n.nx - n.x) * k; n.z += (n.nz - n.z) * k; n.heading += e * k; n.turn += (clamp(e * 2, -1.7, 1.7) - n.turn) * Math.min(1, dt * 5);
+  const cs = Math.cos(n.heading);
+  if (cs > 0.18) n.face = 1; else if (cs < -0.18) n.face = -1;
+  const au = Math.atan2(-Math.sin(n.heading) * SIN_E, cs), base = n.face > 0 ? -NPC_SRC.axis : Math.PI + NPC_SRC.axis;
+  n.rot += (clamp(angleDiff(au, base), -0.6, 0.6) - n.rot) * Math.min(1, dt * 3);
+}
+function nwGot(s) {                                                        // un NPC è cambiato sull'host
+  if (NW.host || !npcReady || NW.key !== CL.uid + '/' + curMap) return;
+  let a; try { a = JSON.parse(s.val()); } catch (e) { return; }
+  if (!NW.synced) { NW.synced = true; nwWipe(); }
+  const [id, ti, x, z, h, hp, f, v] = a;
+  if (!ALLT[ti]) return;
+  if (id > NW.seq) NW.seq = id;
+  let n = npcs.find(m => m.id === id);
+  if (!n) { n = nwMake(ti, id, x, z, f & 4); n.x = x; n.z = z; n.heading = h; if (f & 1) n.dead = true; }
+  n.nx = x; n.nz = z; n.nh = h; n.hp = hp; n.v = v; n.aggro = !!(f & 2);
+  if (f & 1) { if (!n.dead && n.dying <= 0) { if (selNpc === n) clearSel(false); n.dying = NPC_SINK; n.sinkK = 0; n.aggro = false; n.v = 0; } }
+  else if (n.dead || n.dying > 0) {                                        // rinato: torna in mare
+    n.x = x; n.z = z; n.heading = h; n.shownHp = -1; n.dead = false; n.dying = 0; n.sinkK = 0; n.hitT = 0; n.sel = false; n.fireT = 0; n.hitMe = false;
+    if (n.mat) { n.mat.opacity = 1; n.mat.color.setRGB(1, 1, 1); }
+  }
+}
+function nwPub() {                                                         // l'host pubblica solo gli NPC cambiati
+  if (!npcReady || NW.key !== CL.uid + '/' + curMap) return;
+  const upd = {}, seen = new Set();
+  for (const n of npcs) {
+    if (n.id === undefined) n.id = ++NW.seq;
+    seen.add(n.id);
+    const txt = JSON.stringify([n.id, ALLT.indexOf(n.t), Math.round(n.x), Math.round(n.z), +n.heading.toFixed(2), Math.round(n.hp), (n.dying > 0 || n.dead ? 1 : 0) | (n.aggro ? 2 : 0) | (n.boss ? 4 : 0), Math.round(n.v)]);
+    if (NW.sent.get(n.id) !== txt) { NW.sent.set(n.id, txt); upd['s/' + n.id] = txt; }
+  }
+  for (const id of [...NW.sent.keys()]) if (!seen.has(id)) { NW.sent.delete(id); upd['s/' + id] = null; }
+  if (Object.keys(upd).length) NW.ref.update(upd).catch(cloudErr);
+}
+function nwHit(s) {                                                        // colpo di un altro giocatore (o comando boss): lo applica l'host
+  const v = s.val(); if (!NW.host || !v) return;
+  s.ref.remove().catch(() => {});
+  if (Date.now() + NET.skew - (v.t || 0) > 10000) return;
+  if (v.c) { if (v.c === 'b' && !bossAlive) bossPending = true; if (v.c === 'm' && !mBossAlive) mBossPending = true; return; }
+  const n = npcs.find(m => m.id === v.i); if (n && v.a > 0) damageNpc(n, v.a, false, v.u);
+}
+function nwKill(s) {                                                       // affondamento: ognuno incassa la sua quota
+  const v = s.val(); if (!v || (v.t || 0) < NW.joinAt) return;
+  const sh = (v.sh || {})[CL.uid], t = ALLT[v.ti]; if (!(sh > 0) || !t) return;
+  applyKill({ t, boss: !!v.b, still: !!t.still, x: v.x, z: v.z }, sh);
+}
+function nwBecomeHost() {
+  NW.synced = true; NW.sent.clear(); NW.ref.child('host').onDisconnect().remove();
+  if (!npcs.length) {                                                      // mare vuoto: l'host crea navi e mostri
+    NW.seq = Math.max(NW.seq, Math.floor((Date.now() + NET.skew) / 1000) * 100); NW.ref.child('s').remove().catch(() => {});
+    NW.spawning = true; try { spawnNpcs(npcTex); spawnMonsters(); } finally { NW.spawning = false; }
+  }
+  toast('Sei l\'host del mare: le navi girano sul tuo dispositivo');
+}
+function nwJoin() {
+  NW.key = CL.uid + '/' + curMap; NW.on = true; NW.host = false; NW.hv = null; NW.synced = false; NW.sent.clear(); NW.joinAt = Date.now() + NET.skew - 2000;
+  const r = NW.ref = FB.db.ref('npcw/' + curMap), fail = e => cloudErr(e);
+  r.child('host').on('value', x => { NW.hv = x.val(); }, fail);
+  r.child('s').on('child_added', nwGot, fail); r.child('s').on('child_changed', nwGot, fail);
+  r.child('s').on('child_removed', x => { const n = npcs.find(m => m.id === +x.key); if (n && !NW.host) nwDrop(n); }, fail);
+  NW.qh = r.child('h').limitToLast(60); NW.qh.on('child_added', nwHit, fail);
+  NW.qk = r.child('k').limitToLast(20); NW.qk.on('child_added', nwKill, fail);
+}
+function nwLeave() {
+  if (NW.ref) {
+    NW.ref.child('host').off(); NW.ref.child('s').off(); NW.qh.off(); NW.qk.off();
+    if (NW.host) { NW.ref.child('host').onDisconnect().cancel(); NW.ref.child('host').remove().catch(() => {}); }
+  }
+  NW.key = ''; NW.ref = null; NW.on = false; NW.host = false; NW.hv = null;
+}
+function nwTick() {
+  const want = spyOnline() && npcReady ? CL.uid + '/' + curMap : '';
+  if (want !== NW.key) { nwLeave(); if (want) nwJoin(); }
+  if (!NW.on) return;
+  const now = Date.now() + NET.skew, h = NW.hv, mine = !!h && h.u === CL.uid;
+  if (mine && now - NW.leaseAt > 3000) { NW.leaseAt = now; NW.ref.child('host').set({ u: CL.uid, t: FB.ts }).catch(cloudErr); }
+  if (!mine && (!h || now - (h.t || 0) > 9000) && now - NW.claimAt > 2500) {
+    NW.claimAt = now; NW.ref.child('host').transaction(c => (!c || now - (c.t || 0) > 9000) ? { u: CL.uid, t: FB.ts } : undefined).catch(cloudErr);
+  }
+  const host = !!NW.hv && NW.hv.u === CL.uid;
+  if (host !== NW.host) { NW.host = host; if (host) nwBecomeHost(); }
+  if (NW.host && now - NW.pubAt > 300) { NW.pubAt = now; nwPub(); }
+}
+setInterval(nwTick, 150);
+
 /* ---------- CHAT GLOBALE (chat/global) e CLASSIFICA VERA (public, primi 200 per EP) ---------- */
 function socStop() {
   if (!SOC.uid) return;
@@ -7147,7 +7264,191 @@ function openSpyProfile(p, back) {
   document.head.appendChild(st);
   $('#spyBtn').addEventListener('click', () => { $('#spyBtn').blur(); openSpy(); });
 }
+/* ---------- GILDE: crea (50.000 oro) o cerca e invia richiesta. Dati online in guilds/<id> = { name, key, tag, emb, lead, ln, m:{uid:nome}, req:{uid:{n,l}} } ---------- */
+const GUILD_COST = 50000, GEMB = [['⚓', '#1d4f7a'], ['☠', '#7a1d24'], ['☸', '#1d6a40'], ['⚔', '#6a561d'], ['♛', '#552a7a'], ['🐙', '#1d6a6a']];
+const gEsc = x => String(x).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const gEmb = (i, sz) => { const e = GEMB[i % GEMB.length]; return `<span class="gEmb" style="width:${sz}px;height:${sz}px;font-size:${Math.round(sz * 0.55)}px;background:radial-gradient(circle at 50% 30%,${e[1]},#0d1218)">${e[0]}</span>`; };
+const gCss = document.createElement('style');
+gCss.textContent = `#win.guild{width:780px;max-width:96%}#win.guild #wbody{padding:10px}
+.gWrap{display:grid;grid-template-columns:1fr 1fr;gap:10px;text-align:left}@media(max-width:640px){.gWrap{grid-template-columns:1fr}}
+.gBox{background:#15110b;border:1px solid #5a4423;border-radius:6px;padding:10px;box-sizing:border-box}
+.gBox h3{margin:0 0 8px;text-align:center;color:#e0b46a;font-size:15px;letter-spacing:1px;text-transform:uppercase}
+.gBox input{width:100%;box-sizing:border-box;margin-bottom:6px;padding:8px;background:#1d1710;border:1px solid #4a3a20;border-radius:3px;color:#f2e8cf;font:inherit}
+.gEmb{display:inline-flex;align-items:center;justify-content:center;border:2px solid #8a6d33;border-radius:8px 8px 20px 20px;flex:none;box-shadow:inset 0 0 12px #000}
+.gRow{display:flex;align-items:center;gap:8px;padding:6px;border:1px solid #3a2d18;border-radius:5px;margin-bottom:6px;background:#1a140c}
+.gRow .gi{flex:1;min-width:0;line-height:1.3}.gRow b{color:#e0b46a}.gRow small{color:#b9a77e}
+.gList{max-height:270px;overflow:auto}.gCost{margin:6px 0;padding:6px;text-align:center;background:#1d1710;color:#e0b46a;font-weight:700;border-radius:3px}`;
+gCss.textContent += `.gHead{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 12px;margin-bottom:8px;background:#1b140c;border:1px solid #5a4423;border-radius:6px}
+.gHT{font-size:17px;font-weight:700;color:#e0b46a;letter-spacing:1px;text-transform:uppercase}.gHB{display:flex;align-items:center;gap:6px;color:#ffd77a;font-weight:900;letter-spacing:2px}
+.gHS{font-size:12px;color:#c9b88f}.gHS b{color:#fff}.gTabs{display:flex;gap:4px;overflow-x:auto;margin-bottom:8px;padding-top:4px}
+.gTabs button{position:relative;flex:1 0 auto;padding:7px 10px;background:#2a1e10;border:1px solid #5a4423;border-radius:5px 5px 0 0;color:#b9953f;font-weight:700;font-size:12px;text-transform:uppercase;cursor:pointer}
+.gTabs button.on{background:#4a3515;color:#fff2cc;box-shadow:0 0 8px #e0a93a}.gDot{position:absolute;right:-2px;top:-5px;min-width:14px;height:14px;border-radius:7px;background:#e8891c;color:#fff;font:700 10px/14px sans-serif;font-style:normal}
+.gAv{width:40px;height:40px;border:2px solid #8a6d33;border-radius:4px;object-fit:cover;flex:none}.gOn{font-weight:700;color:#777;font-size:12px;white-space:nowrap}.gOn.on{color:#55e07a}
+.gBig{font-size:20px;font-weight:700;color:#e0b46a;text-transform:uppercase}.gK{margin-top:8px;color:#e0b46a;font-weight:700;font-size:12px;text-align:left}
+.gRed{width:100%;margin-top:10px;background:#7a1d1d}.gOk{background:#2a6a2a}.gNo{background:#7a2a2a}.gDk{opacity:.6}.gDk.on{opacity:1;box-shadow:0 0 6px #fff}
+.gSk{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}@media(max-width:640px){.gSk{grid-template-columns:1fr 1fr}}.gSkC{display:flex;align-items:center;gap:8px;padding:8px;background:#1a140c;border:1px solid #3a2d18;border-radius:5px;text-align:left}.gSkC .ic{font-size:30px}
+.gRel{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px}@media(max-width:640px){.gRel{grid-template-columns:1fr}}.gRel>div{border:2px solid;border-radius:6px;padding:6px;text-align:center;min-height:50px}
+#gBody input[type=range]{padding:0}`;
+document.head.appendChild(gCss);
+let gEmbSel = 0, gAll = [];
+async function openGuild() {
+  if (!ME) return toast('Accedi al tuo account');
+  if (!spyOnline()) return toast('Le gilde richiedono l\'account online');
+  $('#wbody').onclick = null;
+  openWin('Gilda', '<p>Caricamento…</p>', 'guild');
+  try {
+    const db = FB.db.ref('guilds'), uid = CL.uid;
+    if (ME.greq && !ME.guild) {                                            // richiesta inviata: accettata, rifiutata o ancora in attesa?
+      if ((await db.child(ME.greq + '/m/' + uid).get()).exists()) { ME.guild = ME.greq; ME.greq = null; }
+      else if (!(await db.child(ME.greq + '/req/' + uid).get()).exists()) ME.greq = null;
+      DB.set('sor_acc', ACC);
+    }
+    if (ME.guild) {
+      const g = (await db.child(ME.guild).get()).val();
+      if (g && g.m && g.m[uid]) {
+        const tr = (await db.child(ME.guild + '/tr/' + uid).get()).val();     // oro trasferito dal tesoriere della gilda
+        if (tr > 0) { gold += tr; refreshHud(); await db.child(ME.guild + '/tr/' + uid).remove(); toast('Ricevuti ' + fmtNum(tr) + ' oro dalla gilda'); }
+        return guildHome(ME.guild, g);
+      }
+      ME.guild = null; DB.set('sor_acc', ACC);                             // sciolta o espulso
+    }
+    guildJoinView();
+  } catch (e) { cloudErr(e); $('#wbody').innerHTML = '<p>Gilde non disponibili: controlla le regole del database.</p>'; }
+}
+function gListRender() {
+  const q = ($('#gSearch').value || '').toLowerCase().trim();
+  const rows = gAll.filter(g => !q || g.name.toLowerCase().includes(q) || String(g.tag).toLowerCase().includes(q));
+  $('#gList').innerHTML = rows.length ? rows.map(g => { const c = Object.keys(g.m || {}).length;
+    return `<div class="gRow">${gEmb(g.emb | 0, 46)}<div class="gi"><b>[${gEsc(g.tag)}]</b><br>${gEsc(g.name)}<br><small>${c}/50</small></div><button class="btn gReq" data-g="${g.id}" ${c >= 50 || ME.greq === g.id ? 'disabled' : ''}>${ME.greq === g.id ? 'Richiesta inviata' : 'Invia richiesta'}</button></div>`; }).join('') : '<p>Nessuna gilda trovata.</p>';
+}
+async function guildJoinView() {
+  $('#wbody').innerHTML = `<div class="gWrap"><div class="gBox"><h3>Crea gilda</h3><input id="gName" maxlength="20" placeholder="NOME GILDA"><input id="gTag" maxlength="4" placeholder="TAG [3-4 LETTERE]" style="text-transform:uppercase">
+<div style="display:flex;align-items:center;justify-content:center;gap:12px;margin:6px 0"><button class="btn" id="gPrev">◀</button><span id="gEmbBox"></span><button class="btn" id="gNext">▶</button></div>
+<div class="gCost">COSTO: ${fmtNum(GUILD_COST)} ORO</div><button class="btn" id="gCreate" style="width:100%">Crea gilda</button></div>
+<div class="gBox"><h3>Cerca e unisciti</h3><input id="gSearch" placeholder="🔍 CERCA GILDA O TAG..."><div class="gList" id="gList">Caricamento…</div></div></div>`;
+  const drawE = () => { $('#gEmbBox').innerHTML = gEmb(gEmbSel, 96); };
+  drawE();
+  $('#gPrev').onclick = () => { gEmbSel = (gEmbSel + GEMB.length - 1) % GEMB.length; drawE(); };
+  $('#gNext').onclick = () => { gEmbSel = (gEmbSel + 1) % GEMB.length; drawE(); };
+  $('#gSearch').oninput = gListRender;
+  $('#gCreate').onclick = async () => {
+    const name = $('#gName').value.trim().replace(/\s+/g, ' '), tag = $('#gTag').value.trim().toUpperCase();
+    if (name.length < 3) return toast('Nome gilda troppo corto (almeno 3 lettere)');
+    if (!/^[A-Z0-9]{3,4}$/.test(tag)) return toast('Il tag deve avere 3 o 4 lettere');
+    if (gold < GUILD_COST) return toast('Servono ' + fmtNum(GUILD_COST) + ' oro');
+    const btn = $('#gCreate'); btn.disabled = true;
+    try {
+      const db = FB.db.ref('guilds'), key = name.toLowerCase();
+      if ((await db.orderByChild('key').equalTo(key).limitToFirst(1).get()).exists()) { btn.disabled = false; return toast('Esiste già una gilda con questo nome'); }
+      if ((await db.orderByChild('tag').equalTo(tag).limitToFirst(1).get()).exists()) { btn.disabled = false; return toast('Questo tag è già in uso'); }
+      gold -= GUILD_COST; refreshHud();
+      const r = db.push();
+      try { await r.set({ name, key, tag, emb: gEmbSel, lead: CL.uid, ln: ME.name, t: FB.ts, m: { [CL.uid]: ME.name } }); }
+      catch (e) { gold += GUILD_COST; refreshHud(); throw e; }
+      ME.guild = r.key; ME.greq = null; DB.set('sor_acc', ACC); cloudSync(true);
+      toast('Gilda [' + tag + '] creata!  -' + fmtNum(GUILD_COST) + ' oro'); openGuild();
+    } catch (e) { cloudErr(e); btn.disabled = false; toast('Creazione non riuscita'); }
+  };
+  $('#gList').onclick = async e => {
+    const b = e.target.closest('.gReq'); if (!b || b.disabled) return;
+    try {
+      if (ME.greq && ME.greq !== b.dataset.g) await FB.db.ref('guilds/' + ME.greq + '/req/' + CL.uid).remove().catch(() => {});
+      await FB.db.ref('guilds/' + b.dataset.g + '/req/' + CL.uid).set({ n: ME.name, l: plvl, av: ME.av | 0, t: FB.ts });
+      ME.greq = b.dataset.g; DB.set('sor_acc', ACC); cloudSync(); toast('Richiesta inviata: attendi che il capitano la accetti'); gListRender();
+    } catch (er) { cloudErr(er); toast('Invio non riuscito'); }
+  };
+  try {
+    const sn = await FB.db.ref('guilds').limitToFirst(100).get(); gAll = [];
+    sn.forEach(c => { const v = c.val(); if (v && v.name) gAll.push({ ...v, id: c.key }); });
+    gListRender();
+  } catch (e) { cloudErr(e); $('#gList').textContent = 'Elenco non disponibile'; }
+}
+let gTab = 'g', gDk = 'a';
+const GSK = [['hp', 'HP Torri', '🛡️'], ['dmg', 'Danno', '💥'], ['rng', 'Gittata sparo', '🔭'], ['spd', 'Velocità sparo', '⚡'], ['res', 'Resistenza', '🏰'], ['crt', 'Critico', '☠️']];
+const GREL = { a: ['Alleanza', '#5cc8ff'], n: ['NAP', '#5fd27a'], w: ['Guerra', '#ff6a5a'] };
+const gLvl = g => Math.min(50, 1 + Math.floor(Math.sqrt((g.pts || 0) / 50)));      // livello gilda dai punti donati (1 pt ogni 1.000 oro, 5 per perla)
+const gAv = a => PF_AV[(a | 0) % PF_AV.length];
+async function gDonate(gid, kind, amt) {
+  amt = Math.floor(amt);
+  if (!(amt > 0)) return toast('Scegli una quantità');
+  if ((kind === 'gold' ? gold : pearls) < amt) return toast('Non ne hai abbastanza');
+  if (kind === 'gold') gold -= amt; else pearls -= amt; refreshHud();
+  const ref = FB.db.ref('guilds/' + gid);
+  try {
+    await ref.child(kind).transaction(v => (v || 0) + amt);
+    await ref.child('pts').transaction(v => (v || 0) + (kind === 'gold' ? Math.floor(amt / 1000) : amt * 5));
+    toast('Donati ' + fmtNum(amt) + (kind === 'gold' ? ' oro' : ' perle')); openGuild();
+  } catch (e) { if (kind === 'gold') gold += amt; else pearls += amt; refreshHud(); cloudErr(e); toast('Donazione non riuscita'); }
+}
+async function guildHome(gid, g) {
+  const uid = CL.uid, lead = g.lead === uid, boss = lead || (g.r && g.r[uid] === 'N'), gl = gLvl(g);
+  const ms = Object.entries(g.m || {}), rq = Object.entries(g.req || {}), sk = g.sk || {}, rel = Object.entries(g.rel || {}), dq = Object.entries(g.dreq || {});
+  const spent = Object.values(sk).reduce((a, b) => a + (b | 0), 0), avail = gl - spent, pub = {};
+  if (gTab === 'm') await Promise.all(ms.map(([u]) => FB.db.ref('public/' + u).get().then(x => { pub[u] = x.val() || {}; }).catch(() => {})));
+  const role = u => u === g.lead ? ['☸', 'Capitano'] : g.r && g.r[u] === 'N' ? ['📯', 'Nostromo'] : ['🧹', 'Mozzo'];
+  const TABS = [['g', 'Gilda'], ['m', 'Membri'], ['r', 'Richieste'], ['i', 'Isole'], ['d', 'Donazioni'], ['s', 'Skill torri'], ['p', 'Diplomazia']];
+  let body = '';
+  if (gTab === 'g') body = `<div class="gWrap" style="grid-template-columns:1.6fr 1fr"><div><div class="gBox" style="display:flex;gap:12px;align-items:center">${gEmb(g.emb | 0, 84)}<div class="gBig" style="flex:1">${gEsc(g.name)}</div><div class="gBig">[${gEsc(g.tag)}]</div></div>
+<div class="gBox" style="margin-top:8px"><div class="gK" style="margin:0 0 6px">DESCRIZIONE GILDA:</div>${lead ? `<textarea id="gDesc" maxlength="300" style="width:100%;box-sizing:border-box;height:90px;background:#1d1710;color:#f2e8cf;border:1px solid #4a3a20;font:inherit">${gEsc(g.desc || '')}</textarea><button class="btn" data-a="desc">Salva descrizione</button>` : `<div style="text-align:left">${gEsc(g.desc || 'Nessuna descrizione.')}</div>`}</div></div>
+<div class="gBox" style="text-align:left"><div class="gK" style="margin:0">LIVELLO GILDA:</div><div class="gBig">${gl}</div><div class="gK">MEMBRI:</div>👥 ${ms.length}/50<div class="gK">FONDI GILDA TOTALI:</div>🪙 ${fmtNum(g.gold | 0)} &nbsp; ⚪ ${fmtNum(g.pearls | 0)}<button class="btn gRed" data-a="leave">${lead ? 'Sciogli gilda' : 'Lascia gilda'}</button></div></div>`;
+  else if (gTab === 'm') body = ms.map(([u, n]) => { const r = role(u), on = (pub[u] || {}).on === true;
+    return `<div class="gRow"><img class="gAv" src="${gAv((pub[u] || {}).av)}" alt=""><div class="gi"><b>${gEsc(n)}</b></div><div class="gOn" style="color:#e0b46a">${r[0]} ${r[1]}</div><div class="gOn ${on ? 'on' : ''}">🏮 ${on ? 'ONLINE' : 'OFFLINE'}</div>${lead && u !== uid ? `<button class="btn" data-a="rl" data-u="${u}">⇅</button><button class="btn gNo" data-a="kick" data-u="${u}">✕</button>` : ''}</div>`; }).join('');
+  else if (gTab === 'r') body = !boss ? '<p>Solo il Capitano e i Nostromo gestiscono le richieste.</p>' : rq.length ? rq.map(([u, r]) => `<div class="gRow"><img class="gAv" src="${gAv(r.av)}" alt=""><div class="gi"><b>${gEsc(r.n)}</b><br><small>Livello ${r.l | 0}</small></div><button class="btn gOk" data-a="ok" data-u="${u}" data-n="${gEsc(r.n)}">✔ Accetta</button><button class="btn gNo" data-a="no" data-u="${u}">✖ Rifiuta</button></div>`).join('') : '<p>Nessuna richiesta in attesa.</p>';
+  else if (gTab === 'i') body = '<div class="gBox" style="padding:40px 10px"><div style="font-size:44px">🔨🗺️</div><div class="gBig">In lavorazione</div></div>';
+  else if (gTab === 'd') body = `<div class="gWrap"><div class="gBox"><h3>Donazione giocatore</h3>
+<div class="gK">ORO</div><input type="range" id="gdG" min="0" max="${Math.floor(gold)}" value="0" oninput="document.getElementById('gdGn').value=this.value"><input id="gdGn" type="number" min="0" value="0"><button class="btn" data-a="dg">Dona</button><div style="font-size:11px">Oro disponibile: ${fmtNum(gold)}</div>
+<div class="gK">PERLE</div><input type="range" id="gdP" min="0" max="${Math.floor(pearls)}" value="0" oninput="document.getElementById('gdPn').value=this.value"><input id="gdPn" type="number" min="0" value="0"><button class="btn" data-a="dp">Dona</button><div style="font-size:11px">Perle disponibili: ${fmtNum(pearls)}</div></div>
+<div class="gBox"><h3>Gestione tesoreria gilda ${boss ? '' : '🔒'}</h3><div>🪙 ${fmtNum(g.gold | 0)} &nbsp; ⚪ ${fmtNum(g.pearls | 0)}</div>${boss ? `<div class="gK">TRASFERIMENTO FONDI</div><select id="gtSel" style="width:100%;padding:7px;background:#1d1710;color:#f2e8cf;border:1px solid #4a3a20;margin-bottom:6px">${ms.map(([u, n]) => `<option value="${u}">${gEsc(n)}</option>`).join('')}</select><input id="gtAmt" type="number" min="0" placeholder="Oro"><button class="btn" data-a="tf">Conferma trasferimento</button>${lead ? '<button class="btn" data-a="cmd">⇄ Cedi comando</button>' : ''}` : '<p style="font-size:11px">Riservato al Capo-Gilda e ai Nostromo.</p>'}</div></div>`;
+  else if (gTab === 's') body = `<div class="gBig" style="font-size:15px">Punti abilità disponibili: ${avail}</div><div style="font-size:11px;margin-bottom:8px">(Ogni livello gilda conferisce 1 punto)</div><div class="gSk">${GSK.map(([k, n, ic]) => `<div class="gSkC"><span class="ic">${ic}</span><div class="gi"><b>+ ${n}</b><br><small>Lv. ${sk[k] | 0}/10</small></div>${boss && (sk[k] | 0) < 10 && avail > 0 ? `<button class="btn" data-a="sk" data-k="${k}">+</button>` : ''}</div>`).join('')}</div>`;
+  else body = `<div class="gWrap"><div class="gBox"><h3>Invia richiesta diplomatica</h3>${lead ? `<input id="gdTag" maxlength="6" placeholder="[TAG]" style="text-transform:uppercase"><div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap">${Object.entries(GREL).map(([k, v]) => `<button class="btn gDk ${gDk === k ? 'on' : ''}" data-a="dk" data-k="${k}" style="color:${v[1]}">${v[0]}</button>`).join('')}</div><button class="btn" data-a="dsend" style="margin-top:8px">Invia</button>` : '<p style="font-size:11px">Solo il Capitano può gestire la diplomazia.</p>'}</div>
+<div class="gBox"><h3>Richieste ricevute</h3>${dq.length ? dq.map(([o, r]) => `<div class="gRow"><div class="gi"><b>[${gEsc(r.tg)}] ${gEsc(r.n)}</b><br><small>Richiesta ${GREL[r.k] ? GREL[r.k][0] : ''}</small></div>${lead ? `<button class="btn gOk" data-a="dok" data-o="${o}" data-k="${gEsc(r.k)}" data-tg="${gEsc(r.tg)}">✔</button><button class="btn gNo" data-a="dno" data-o="${o}">✖</button>` : ''}</div>`).join('') : '<small>Nessuna richiesta.</small>'}</div></div>
+<div class="gK" style="text-align:center;font-size:15px">RELAZIONI ATTIVE</div><div class="gRel">${Object.entries(GREL).map(([k, v]) => `<div style="border-color:${v[1]}"><b style="color:${v[1]}">${v[0].toUpperCase()}</b>${rel.filter(([, x]) => x.split('|')[0] === k).map(([o, x]) => `<div class="gRow"><div class="gi"><b>[${gEsc(x.split('|')[1])}]</b></div>${lead ? `<button class="btn gNo" data-a="dx" data-o="${o}">✕</button>` : ''}</div>`).join('')}</div>`).join('')}</div>`;
+  $('#wbody').innerHTML = `<div class="gHead"><div class="gHT">${gEsc(g.name)}</div><div class="gHB">${gEmb(g.emb | 0, 46)}GILDA</div><div class="gHS">LIVELLO <b>${gl}</b> &nbsp;|&nbsp; MEMBRI <b>${ms.length}/50</b></div></div>`
+    + `<div class="gTabs">${TABS.map(([k, n]) => `<button data-a="tab" data-t="${k}" class="${gTab === k ? 'on' : ''}">${n}${k === 'r' && boss && rq.length ? `<i class="gDot">${rq.length}</i>` : ''}</button>`).join('')}</div><div id="gBody">${body}</div>`;
+  $('#wbody').onclick = async e => {
+    const t = e.target.closest('[data-a]'); if (!t) return;
+    const a = t.dataset.a, d = t.dataset, ref = FB.db.ref('guilds/' + gid), val = id => ($('#' + id) || {}).value || '';
+    try {
+      if (a === 'tab') { gTab = d.t; return guildHome(gid, g); }
+      if (a === 'dk') { gDk = d.k; $$('.gDk').forEach(b => b.classList.toggle('on', b.dataset.k === gDk)); return; }
+      if (a === 'dg') return gDonate(gid, 'gold', +val('gdGn'));
+      if (a === 'dp') return gDonate(gid, 'pearls', +val('gdPn'));
+      if (a === 'ok') { if (ms.length >= 50) return toast('Gilda piena'); await ref.update({ ['m/' + d.u]: d.n, ['req/' + d.u]: null }); }
+      else if (a === 'no') await ref.child('req/' + d.u).remove();
+      else if (a === 'rl') await ref.child('r/' + d.u).set(g.r && g.r[d.u] === 'N' ? null : 'N');
+      else if (a === 'kick') await ref.update({ ['m/' + d.u]: null, ['r/' + d.u]: null });
+      else if (a === 'leave') { if (lead) await ref.remove(); else await ref.child('m/' + uid).remove(); ME.guild = null; DB.set('sor_acc', ACC); cloudSync(); }
+      else if (a === 'desc') await ref.child('desc').set(val('gDesc').slice(0, 300));
+      else if (a === 'sk') { if (avail <= 0) return toast('Nessun punto disponibile'); await ref.child('sk/' + d.k).transaction(v => (v || 0) < 10 ? (v || 0) + 1 : undefined); }
+      else if (a === 'tf') {
+        const u = val('gtSel'), amt = Math.floor(+val('gtAmt'));
+        if (!u || !(amt > 0)) return toast('Scegli un membro e una quantità');
+        const r = await ref.child('gold').transaction(v => (v || 0) >= amt ? v - amt : undefined);
+        if (!r.committed) return toast('Fondi della gilda insufficienti');
+        await ref.child('tr/' + u).transaction(v => (v || 0) + amt); toast('Trasferiti ' + fmtNum(amt) + ' oro');
+      }
+      else if (a === 'cmd') {
+        const u = val('gtSel'); if (!u || u === uid) return toast('Scegli un altro membro');
+        if (!confirm('Cedere il comando della gilda a ' + g.m[u] + '?')) return;
+        await ref.update({ lead: u, ln: g.m[u], ['r/' + u]: null, ['r/' + uid]: 'N' });
+      }
+      else if (a === 'dsend') {
+        const tg = val('gdTag').replace(/[\[\]\s]/g, '').toUpperCase(); if (!tg) return toast('Scrivi il tag della gilda');
+        const q = await FB.db.ref('guilds').orderByChild('tag').equalTo(tg).limitToFirst(1).get(); if (!q.exists()) return toast('Gilda non trovata');
+        let tid; q.forEach(c => { tid = c.key; }); if (tid === gid) return toast('Non puoi scegliere la tua gilda');
+        if (gDk === 'w') await FB.db.ref().update({ ['guilds/' + gid + '/rel/' + tid]: 'w|' + tg, ['guilds/' + tid + '/rel/' + gid]: 'w|' + g.tag });
+        else await FB.db.ref('guilds/' + tid + '/dreq/' + gid).set({ k: gDk, tg: g.tag, n: g.name });
+        toast(gDk === 'w' ? 'Guerra dichiarata a [' + tg + ']' : 'Richiesta inviata a [' + tg + ']');
+      }
+      else if (a === 'dok') await FB.db.ref().update({ ['guilds/' + gid + '/rel/' + d.o]: d.k + '|' + d.tg, ['guilds/' + d.o + '/rel/' + gid]: d.k + '|' + g.tag, ['guilds/' + gid + '/dreq/' + d.o]: null });
+      else if (a === 'dno') await ref.child('dreq/' + d.o).remove();
+      else if (a === 'dx') await FB.db.ref().update({ ['guilds/' + gid + '/rel/' + d.o]: null, ['guilds/' + d.o + '/rel/' + gid]: null });
+      openGuild();
+    } catch (er) { cloudErr(er); toast('Operazione non riuscita'); }
+  };
+}
 function onMenu(id, label) {
+  if (id === 'guild') { openGuild(); return; }
   if (id === 'spy') { openSpy(); return; }
   if (id === 'profile') { openProfile(); return; }
   if (id === 'map') { atlasOpen(); return; }
