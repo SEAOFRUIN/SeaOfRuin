@@ -989,23 +989,23 @@ function dockShadow(scene) {
 /* ---------- MAPPA 2: isolette piccole (3D, come quelle della Mappa 1) con l'acqua bassa e la schiuma che lambisce la riva ----------
    Posizioni scelte con un generatore casuale fisso (uguali per tutti i capitani), lontane dalle isole della mappa, dai bordi e dal punto di arrivo.
    Si entrano nelle collisioni come le altre isole (vengono aggiunte alla stessa lista). */
-const MAP2_ISLETS = { count: 16, rMin: 30, rMax: 50 };   // quante e quanto grandi (raggio in unità mondo; quelle della Mappa 1 vanno da 52 a 138)
+const MAP2_ISLETS = { count: 14, small: [26, 50], big: [64, 100], bigAt: [2, 5, 9, 12], gap: 1150 };   // raggio piccole / grandi (le grandi sono il doppio), quali sono grandi, distanza minima tra i centri
 function addMap2Islets(scene, noiseTex, w) {
-  const rng = makeRng(2102), leafTex = makeLeafTexture();
+  const rng = makeRng(2102), leafTex = makeLeafTexture(), placed = [];
   const ax = colToX(30), ay = rowToZ(38) * SIN_E;                               // punto di arrivo in Mappa 2: tenerlo libero
   const x0 = MAP.x0 + 800, x1 = MAP.x1 - 800, y0 = MAP.z0 * SIN_E + 800, y1 = MAP.z1 * SIN_E - 800;
   let n = 0;
-  for (let t = 0; t < 8000 && n < MAP2_ISLETS.count; t++) {
-    const cx = lerp(x0, x1, rng()), cy = lerp(y0, y1, rng()), R = lerp(MAP2_ISLETS.rMin, MAP2_ISLETS.rMax, rng());
+  for (let t = 0; t < 30000 && n < MAP2_ISLETS.count; t++) {
+    const big = MAP2_ISLETS.bigAt.includes(n), sz = big ? MAP2_ISLETS.big : MAP2_ISLETS.small;
+    const cx = lerp(x0, x1, rng()), cy = lerp(y0, y1, rng()), R = lerp(sz[0], sz[1], rng());
     if (Math.hypot(cx - ax, cy - ay) < 900) continue;
-    if (w.clearance(cx, cy / SIN_E) < 300) continue;                              // lontano da isole e isolette già messe
-    if (w.islands.some(o => Math.hypot((o.bx0 + o.bx1) / 2 - cx, (o.by0 + o.by1) / 2 - cy) < 520)) continue;
-    const r2 = makeRng(700 + n), ex = 0.85 + r2() * 0.45, rot = r2() * 3, pts = [];
-    for (let i = 0; i < 12; i++) {
-      const a = i / 12 * Math.PI * 2, k = R * (0.68 + r2() * 0.6), px = Math.cos(a) * k * ex, py = Math.sin(a) * k * 0.74;
-      pts.push([cx + px * Math.cos(rot * 0.3) - py * Math.sin(rot * 0.3), cy + px * Math.sin(rot * 0.3) + py * Math.cos(rot * 0.3)]);
+    if (placed.some(q => Math.hypot(q.x - cx, q.y - cy) < MAP2_ISLETS.gap + (q.R + R) * 1.5)) continue;   // non troppo vicine tra loro (le grandi vogliono più spazio)
+    const r2 = makeRng(700 + n * 13), ex = 0.7 + r2() * 0.95, rot = r2() * 6.3, pts = [], NP = 14, jit = 0.25 + r2() * 0.5;   // ogni isoletta ha una forma sua: più o meno allungata e frastagliata
+    for (let i = 0; i < NP; i++) {
+      const a = i / NP * Math.PI * 2, k = R * (1 - jit * 0.5 + r2() * jit * 1.2), px = Math.cos(a) * k * ex, py = Math.sin(a) * k * 0.74;
+      pts.push([cx + px * Math.cos(rot) - py * Math.sin(rot) * 0.6, cy + px * Math.sin(rot) * 0.6 + py * Math.cos(rot)]);
     }
-    const isl = new Island(smoothPoly(pts, 5, 7, 90 + n), 90 + n);
+    const isl = new Island(smoothPoly(pts, 5, 6 + r2() * 5, 90 + n), 90 + n);
     const wood = new Builder(), leaf = new Builder(), spots = [];
     const ground = (x, z) => Math.max(0, isl.height(x, z * SIN_E));
     const palmAt = (x, z, h) => { const y = ground(x, z); palm(wood, leaf, [x, y - 0.5, z], h, rng); spots.push({ X: x - 5, Y: z * SIN_E - 3, r: 19 + rng() * 9 }); };
@@ -1019,14 +1019,16 @@ function addMap2Islets(scene, noiseTex, w) {
         done.push([X, Y]); fn(X, Y / SIN_E);
       }
     };
-    scatter(Math.max(2, Math.round(R * R / 900)), 18, 21, (x, z) => palmAt(x, z, 26 + rng() * 18));
-    scatter(Math.max(2, Math.round(R * R / 600)), 16, 16, (x, z) => bushAt(x, z, 8 + rng() * 9));
-    scatter(2 + Math.round(R / 40), 6, 24, (x, z) => rockAt(x, z, 6 + rng() * 9, 5 + rng() * 10));
+    /* tre tipi: con molte palme, a cespugli e sassi, oppure scoglio di sole rocce con poca sabbia */
+    const kind = big ? (n % 2 ? 0 : 1) : Math.floor(r2() * 3), A = R * R;
+    if (kind === 0) { scatter(Math.max(3, Math.round(A / 700)), 18, 20, (x, z) => palmAt(x, z, 26 + rng() * 20)); scatter(Math.round(A / 1300), 16, 16, (x, z) => bushAt(x, z, 8 + rng() * 9)); }
+    else if (kind === 1) { scatter(Math.max(2, Math.round(A / 1300)), 18, 22, (x, z) => palmAt(x, z, 24 + rng() * 16)); scatter(Math.max(4, Math.round(A / 450)), 14, 14, (x, z) => bushAt(x, z, 8 + rng() * 11)); }
+    scatter(kind === 2 ? 4 + Math.round(R / 14) : 2 + Math.round(R / 40), 6, kind === 2 ? 16 : 26, (x, z) => rockAt(x, z, 6 + rng() * (kind === 2 ? 14 : 9), 5 + rng() * (kind === 2 ? 18 : 10)));
     scene.add(isl.shoreMesh(noiseTex));                                          // acque basse turchesi + schiuma che sale e scende sulla riva
     scene.add(isl.terrainMesh(spots));
     if (wood.p.length) scene.add(new THREE.Mesh(wood.geometry(), litMaterial({ flutter: 1.1, spec: 0.02 })));
     if (leaf.p.length) scene.add(new THREE.Mesh(leaf.geometry(), litMaterial({ map: leafTex, flutter: 1.5, spec: 0.1, gloss: 10, gain: 1.04 })));
-    w.islands.push(isl); n++;
+    w.islands.push(isl); placed.push({ x: cx, y: cy, R }); n++;
   }
 }
 const NO_ISLANDS = true;   // true = nessuna isola nelle Mappe 2-5 (niente grafica, niente ostacoli); la Mappa 1 le mantiene; metti false per riaverle ovunque
@@ -8925,7 +8927,7 @@ const eliteOf = uid => { const p = SOC.list && SOC.list.find(q => q.uid === uid)
 /* ---------- OMBRA DELLA NAVE (vele comprese) E GALLEGGIAMENTO: modifica qui i valori ----------
    Solo la nave del giocatore proietta l'ombra. Il mare non cambia: un piano trasparente (ShadowMaterial) mostra solo l'ombra.
    Telefono: mappa 512, ombra senza sfumatura, aggiornata a metà frequenza; si spegne da sola se la risoluzione dinamica scende molto. */
-const SHADOW_CFG = { on: true, map: PHONE_DEV || TABLET_DEV ? 512 : 1024, half: 220, opacity: 0.34, every: PHONE_DEV || TABLET_DEV ? 2 : 1 };
+const SHADOW_CFG = { on: true, map: PHONE_DEV || TABLET_DEV ? 512 : 1024, half: 220, opacity: 0.34, every: PHONE_DEV || TABLET_DEV ? 2 : 1, lod: true, lodTris: 2500, lodCell: 0.9 };   // lod: l'ombra usa una copia semplificata dei pezzi pesanti della nave (celle più piccole di un pixel dell'ombra: non si vede la differenza)
 const SWELL = { on: true, heave: 1.1, pitch: 1.4, roll: 1.8 };   // onda lunga in più sul beccheggio già esistente: stessa onda disegnata dal mare
 const shipShadow = (() => {
   if (!SHADOW_CFG.on) return null;
@@ -8942,15 +8944,52 @@ const shipShadow = (() => {
     new THREE.ShadowMaterial({ color: 0x001018, opacity: SHADOW_CFG.opacity, depthWrite: false }));
   catcher.rotation.x = -Math.PI / 2; catcher.receiveShadow = true; catcher.renderOrder = 2; catcher.frustumCulled = false;
   scene.add(catcher);
-  const done = new WeakSet(); let n = 0;
+  const done = new WeakSet(), proxies = new WeakMap(); let n = 0;
+  /* copia semplificata per l'ombra: i vertici vicini (stessa cella) si fondono in uno, i triangoli schiacciati spariscono */
+  function lodGeo(src, cell) {
+    const pos = src.attributes && src.attributes.position; if (!pos || pos.itemSize < 3) return null;
+    const idx = src.index, cnt = idx ? idx.count : pos.count, inv = 1 / cell, cl = new Map(), map = new Int32Array(pos.count), sx = [], sy = [], sz = [], sc = [];
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i), kx = Math.round(x * inv) + 4096, ky = Math.round(y * inv) + 4096, kz = Math.round(z * inv) + 4096;
+      if (!(kx >= 0 && ky >= 0 && kz >= 0 && kx < 8192 && ky < 8192 && kz < 8192)) return null;
+      const k = (kx * 8192 + ky) * 8192 + kz; let c = cl.get(k);
+      if (c === undefined) { c = sx.length; cl.set(k, c); sx.push(0); sy.push(0); sz.push(0); sc.push(0); }
+      sx[c] += x; sy[c] += y; sz[c] += z; sc[c]++; map[i] = c;
+    }
+    const arr = new Float32Array(sx.length * 3);
+    for (let c = 0; c < sx.length; c++) { arr[c * 3] = sx[c] / sc[c]; arr[c * 3 + 1] = sy[c] / sc[c]; arr[c * 3 + 2] = sz[c] / sc[c]; }
+    const tri = [];
+    for (let t = 0; t + 2 < cnt; t += 3) {
+      const a = map[idx ? idx.getX(t) : t], b = map[idx ? idx.getX(t + 1) : t + 1], c = map[idx ? idx.getX(t + 2) : t + 2];
+      if (a !== b && b !== c && a !== c) tri.push(a, b, c);
+    }
+    if (!tri.length || tri.length > cnt * 0.6) return null;   // risparmio troppo piccolo: si tiene l'originale
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3)); g.setIndex(tri); return g;
+  }
   function arm(root) {                                         // scafo, alberi e vele proiettano; contorni, aloni e fumi no
     if (!root || done.has(root)) return; done.add(root);
+    const pend = [], texel = SHADOW_CFG.half * 2 / SHADOW_CFG.map, ws = new THREE.Vector3();
+    root.updateWorldMatrix(true, true);
     root.traverse(o => {
       if (!o.isMesh || !o.geometry) return;
       const m = Array.isArray(o.material) ? o.material[0] : o.material;
       if (!m || m.side === THREE.BackSide || m.depthWrite === false || m.blending === THREE.AdditiveBlending || m.opacity < 0.5) return;
       o.castShadow = true;
+      if (!SHADOW_CFG.lod || o.isInstancedMesh || o.isSkinnedMesh) return;
+      const g = o.geometry, tr = (g.index ? g.index.count : g.attributes.position.count) / 3;
+      if (tr >= SHADOW_CFG.lodTris && o.parent) pend.push([o, m]);
     });
+    const list = [];
+    for (const [o, m] of pend) {
+      try {
+        const sc = Math.max(1e-4, ws.setFromMatrixScale(o.matrixWorld).x), lg = lodGeo(o.geometry, texel * SHADOW_CFG.lodCell / sc);
+        if (!lg) continue;
+        const pm = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, side: m.side });
+        const pr = new THREE.Mesh(lg, pm); pr.frustumCulled = false; pr.castShadow = true; pr.visible = false; pr.renderOrder = -1;
+        o.parent.add(pr); o.castShadow = false; list.push({ src: o, mesh: pr });
+      } catch (e) { /* in caso di errore l'originale continua a proiettare l'ombra */ }
+    }
+    if (list.length) proxies.set(root, list);
   }
   return {
     follow(s, x, z) {
@@ -8960,7 +8999,10 @@ const shipShadow = (() => {
       light.target.position.set(x, 0, z);
       light.position.set(x + LIGHT_DIR.x * 900, LIGHT_DIR.y * 900, z + LIGHT_DIR.z * 900);   // stessa direzione del sole delle navi
       catcher.position.set(x, 0.45, z);
-      if (!lo && (++n % SHADOW_CFG.every) === 0) renderer.shadowMap.needsUpdate = true;
+      const upd = !lo && (++n % SHADOW_CFG.every) === 0;
+      if (upd) renderer.shadowMap.needsUpdate = true;
+      const pl = proxies.get(s.root);                          // le copie semplificate si vedono solo nell'immagine in cui si aggiorna l'ombra
+      if (pl) for (const p of pl) { p.mesh.visible = upd; if (upd) { p.mesh.position.copy(p.src.position); p.mesh.quaternion.copy(p.src.quaternion); p.mesh.scale.copy(p.src.scale); } }
     },
   };
 })();
@@ -17037,7 +17079,7 @@ const GFX = PHONE_DEV ? { basso: 1.25, medio: 1.75, alto: 2.5, massimo: 3, ultra
    e non tocca mai texture, anisotropia o mipmap. Il preset scelto (x2, x3...) resta il massimo: non risale da solo, così non ci sono scatti da ridimensionamento. */
 const DYN_FLOOR = PHONE_DEV ? 0.7 : TABLET_DEV ? 0.55 : 0.6;                                       // mai sotto il 60% del preset (e comunque mai sotto 1 pixel per punto)
 let dynRes = 1, dynBad = 0, dynN = 0, dynT0 = 0, dynPrev = 0, dynWin = 0, dynLow = 0;
-let seaAuto = PHONE_DEV, seaK = 0.5;   // seaAuto: il mare si disegna a mezza risoluzione da solo (solo telefono/tablet) · seaK: fattore del mare in quel caso
+let seaAuto = PHONE_DEV, seaK = TABLET_DEV ? 0.7 : 0.5;   // seaAuto: il mare si disegna a mezza risoluzione da solo (solo telefono/tablet) · seaK: fattore del mare in quel caso
 function dynResTick(now) {
   if (!GSET.dyn) { dynPrev = now; dynWin = 0; dynN = 0; dynLow = 0; return; }
   const ms = now - dynPrev; dynPrev = now;
@@ -17052,7 +17094,7 @@ function dynResTick(now) {
   dynLow = 0;
   if ((PHONE_DEV || TABLET_DEV) && !seaAuto && !GSET.seaHalf) { seaAuto = true; renderPR = 0; dynT0 = now + 1500; return; }   // 1° passo: il mare costa più di tutto e a mezza risoluzione si nota poco
   if (dynRes <= DYN_FLOOR + 0.001) {
-    if ((PHONE_DEV || TABLET_DEV) && seaAuto && seaK > 0.4) { seaK = 0.4; renderPR = 0; dynT0 = now + 1500; }   // ultimo passo: mare ancora più morbido (e niente ombra proiettata)
+    if (PHONE_DEV && seaAuto && seaK > 0.4) { seaK = 0.4; renderPR = 0; dynT0 = now + 1500; }   // ultimo passo: mare ancora più morbido (e niente ombra proiettata)
     return;
   }
   /* il costo di disegno è proporzionale ai pixel: il passo giusto è circa sqrt(fps/soglia), ma si procede a piccoli gradini */
@@ -17166,8 +17208,37 @@ function dgTris() {   // triangoli disegnati, per oggetto (solo quando il contat
   rows.sort((a, b) => b[1] - a[1]);
   return 'oggetti: ' + rows.slice(0, 6).map(([k, v]) => k + ' ' + Math.round(v / 1000) + 'k').join(' · ') + ' · navi in vista ' + (rows.length - 2);
 }
+/* PROVA FPS (solo con il contatore acceso): il pulsante «PROVA» spegne una parte alla volta, così si vede quanto costa ognuna. Non cambia nulla nel gioco normale. */
+const FPS_TESTS = ['', 'sea', 'npc', 'ships', 'fog', 'hud', 'isl'];
+const FPS_TEST_NAMES = { '': 'tutto acceso', sea: 'senza mare', npc: 'senza navi nemiche', ships: 'senza la mia nave', fog: 'senza nebbia', hud: 'senza interfaccia', isl: 'senza isole' };
+let fpsTestI = 0, fpsBtn = null;
+function fpsTestRestore(mode) {
+  if (mode === 'sea') { sea.visible = !seaHalfOn; seaQuad.visible = seaHalfOn; }
+  else if (mode === 'ships') ship.root.visible = true;
+  else if (mode === 'isl') { for (const o of worlds[curMap].objs) o.visible = true; }
+  else if (mode === 'fog') fogCv.style.display = '';
+  else if (mode === 'hud') { const hd = document.getElementById('hud'); if (hd) hd.style.display = ''; npcBox.style.display = ''; }
+}
+function fpsTestNext() {
+  fpsTestRestore(FPS_TESTS[fpsTestI]);
+  fpsTestI = (fpsTestI + 1) % FPS_TESTS.length;
+  const m = FPS_TESTS[fpsTestI]; OFF.clear(); if (m) OFF.add(m);
+  if (fpsBtn) fpsBtn.textContent = 'PROVA: ' + FPS_TEST_NAMES[m] + ' ▸';
+}
 function fpsMeterTick(now) {
-  if (!GSET.fps) { if (fpsEl && fpsEl.style.display !== 'none') fpsEl.style.display = 'none'; return; }
+  if (!GSET.fps) {
+    if (fpsEl && fpsEl.style.display !== 'none') fpsEl.style.display = 'none';
+    if (fpsBtn && fpsBtn.style.display !== 'none') { fpsBtn.style.display = 'none'; if (fpsTestI) { fpsTestRestore(FPS_TESTS[fpsTestI]); fpsTestI = 0; OFF.clear(); fpsBtn.textContent = 'PROVA: ' + FPS_TEST_NAMES['']  + ' ▸'; } }
+    return;
+  }
+  if (!fpsBtn) {
+    fpsBtn = document.createElement('button'); fpsBtn.textContent = 'PROVA: tutto acceso ▸';
+    fpsBtn.style.cssText = 'position:fixed;left:90px;bottom:160px;z-index:61;padding:8px 12px;border-radius:6px;border:1px solid #9fffa8;background:rgba(0,0,0,.7);color:#9fffa8;font:bold 13px Tahoma,Verdana,sans-serif';
+    fpsBtn.addEventListener('click', e => { e.stopPropagation(); fpsTestNext(); });
+    for (const ev of ['pointerdown', 'pointerup', 'touchstart', 'mousedown']) fpsBtn.addEventListener(ev, e => e.stopPropagation());
+    document.body.appendChild(fpsBtn);
+  }
+  if (fpsBtn.style.display === 'none') fpsBtn.style.display = 'block';
   if (!fpsEl) { fpsEl = document.createElement('div'); fpsEl.style.cssText = 'position:fixed;left:6px;top:6px;z-index:60;padding:2px 6px;border-radius:4px;background:rgba(0,0,0,.55);color:#9fffa8;font:bold 12px Tahoma,Verdana,sans-serif;pointer-events:none;white-space:pre'; document.body.appendChild(fpsEl); }
   if (fpsEl.style.display === 'none') fpsEl.style.display = 'block';
   fpsN++;
