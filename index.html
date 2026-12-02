@@ -546,8 +546,8 @@ void main(){
 const SEA_PAL = {
   0: { name: 'turchese',        w: [0.019, 0.372, 0.419], w2: [0.112, 0.428, 0.670], w3: [0.093, 0.558, 0.502], t: [0.35, 0.90, 0.80], crest: 1, bg0: '#47709a', bg1: '#1e3c60', edge: '#3d4a28', fog: '190,208,222' },   // Mappa 1: stesso mare dell'opale (macchie morbide di azzurro e verde acqua, puntini luminosi) ma turchese appena più scuro (~-7%) e con luci sulle creste; bg/edge/fog non usati (restano quelli della Mappa 1)
   1: { name: 'turchese scuro',  w: [0.016, 0.316, 0.356], w2: [0.095, 0.364, 0.570], w3: [0.079, 0.474, 0.427], t: [0.35, 0.90, 0.80], crest: 1, bg0: '#47709a', bg1: '#1e3c60', edge: '#3d4a28', fog: '190,208,222' },   // Mappa 2: stesso mare della Mappa 1 con i colori dell'acqua più scuri del 15% (puntini e luci delle creste invariati); bg/edge/fog non usati
-  2: { name: 'rosso opale', w: [0.46, 0.035, 0.045], w2: [0.70, 0.10, 0.15], w3: [0.60, 0.15, 0.06], t: [0.98, 0.50, 0.40], bg0: '#9a4a47', bg1: '#4a1a1a', edge: '#d98a7a', fog: '224,178,170' },   // Mappa 3: stesso mare dell'opale (Mappa 10: liscio, macchie morbide, puntini luminosi) ma rosso
-  3: { name: 'rosso opale', w: [0.46, 0.035, 0.045], w2: [0.70, 0.10, 0.15], w3: [0.60, 0.15, 0.06], t: [0.98, 0.50, 0.40], bg0: '#9a4a47', bg1: '#4a1a1a', edge: '#d98a7a', fog: '224,178,170' },   // Mappa 4: come la Mappa 3
+  2: { name: 'turchese scuro -20%', w: [0.0128, 0.2528, 0.2848], w2: [0.076, 0.2912, 0.456], w3: [0.0632, 0.3792, 0.3416], t: [0.35, 0.9, 0.8], crest: 1, bg0: '#9a4a47', bg1: '#4a1a1a', edge: '#d98a7a', fog: '224,178,170' },   // Mappa 3: stesso mare della Mappa 2 (turchese, onde, creste e puntini luminosi) con i colori dell'acqua più scuri del 20%; bg/edge/fog non usati (carta e nebbia restano quelle di prima)
+  3: { name: 'turchese scuro -20%', w: [0.0128, 0.2528, 0.2848], w2: [0.076, 0.2912, 0.456], w3: [0.0632, 0.3792, 0.3416], t: [0.35, 0.9, 0.8], crest: 1, bg0: '#9a4a47', bg1: '#4a1a1a', edge: '#d98a7a', fog: '224,178,170' },   // Mappa 4: come la Mappa 3
   4: { name: 'ghiaccio opale', w: [0.050, 0.250, 0.385], w2: [0.085, 0.300, 0.520], w3: [0.070, 0.345, 0.430], t: [0.42, 0.74, 0.92], bg0: '#2f6f93', bg1: '#0f3350', edge: '#8fd0ea', fog: '176,210,232' },   // Mappa 5: stesso mare opale della Mappa 10 (liscio, macchie morbide di azzurro e verde acqua, puntini luminosi) ma in un blu-ghiaccio scuro; niente lastre bianche. bg/edge/fog non usati (la carta e la nebbia della Mappa 5 restano quelle di prima)
   5: { name: 'verde ghiaccio',  w: [0.21, 0.50, 0.43], t: [0.50, 0.80, 0.70], bg0: '#5fae9a', bg1: '#25675a', edge: '#86c9b6', fog: '170,210,198' },
   6: { name: 'verde bosco',     w: [0.07, 0.30, 0.18], t: [0.55, 0.80, 0.65], bg0: '#3f8f5c', bg1: '#123a22', edge: '#6fbf8a', fog: '185,215,195' },
@@ -1598,7 +1598,7 @@ function createElite2ShipMesh(userOpts) {
   function hx(h) { return [((h >> 16) & 255) / 255, ((h >> 8) & 255) / 255, (h & 255) / 255]; }
   function rng(seed) { let s = seed >>> 0; return () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296); }
   function noise3(x, y, z) { return Math.sin(x * 1.7 + y * 2.3) * Math.cos(z * 2.1 + x * 1.3); }
-  function mkCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+  function mkCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; try { c.getContext('2d', { willReadFrequently: true }); } catch (e) {} return c; }   // canvas in memoria (non accelerato): il caricamento della texture sulla scheda video da PC non può uscire vuoto/nero
   function pick(f) { try { return f(); } catch (e) { return undefined; } }
 
   /* ═════════════════════ COSTRUTTORE DI GEOMETRIE ═════════════════════ */
@@ -2339,7 +2339,7 @@ function createElite2ShipMesh(userOpts) {
   const TOON_FS = 'uniform float uFlutter; uniform sampler2D uMap; uniform float uUseMap; uniform vec3 uLight; uniform vec3 uView; uniform float uSpec; varying vec3 vColor; varying vec3 vN; varying vec2 vUv; varying vec3 vP; uniform float uGrainLo; uniform float uGrainHi; uniform float uSail;\n' +
     'float hs(vec3 p){ return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }\n' +
     'float vn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(mix(hs(i), hs(i + vec3(1,0,0)), f.x), mix(hs(i + vec3(0,1,0)), hs(i + vec3(1,1,0)), f.x), f.y), mix(mix(hs(i + vec3(0,0,1)), hs(i + vec3(1,0,1)), f.x), mix(hs(i + vec3(0,1,1)), hs(i + vec3(1,1,1)), f.x), f.y), f.z); }\n' +
-    'void main(){ vec3 base = vColor; if (uUseMap > 0.5) { vec4 t = texture2D(uMap, vUv, -0.8); if (t.a < 0.45) discard; vec3 lo = texture2D(uMap, vUv, 2.2).rgb; vec3 tc = clamp(t.rgb + (t.rgb - lo) * 1.15, 0.0, 1.6); base *= tc * mix(0.7, 1.0, smoothstep(0.08, 0.3, dot(tc, vec3(0.299, 0.587, 0.114)))); }\n' +
+    'void main(){ vec3 base = vColor; if (uUseMap > 0.5) { vec4 t = texture2D(uMap, vUv, -0.8); vec3 lo = texture2D(uMap, vUv, 2.2).rgb; if (t.a < 0.45) discard; vec3 tc = clamp(t.rgb + (t.rgb - lo) * 1.15, 0.0, 1.6); base *= tc * mix(0.7, 1.0, smoothstep(0.08, 0.3, dot(tc, vec3(0.299, 0.587, 0.114)))); }\n' +
     '  vec3 N = normalize(vN); if (!gl_FrontFacing) N = -N; vec3 L = normalize(uLight);\n' +
     '  float dif = pow(clamp(dot(N, L) * 0.5 + 0.5, 0.0, 1.0), 2.3);\n' +
     '  if (uSail > 0.5) dif = max(dif, 0.62);\n' +
@@ -2448,7 +2448,7 @@ function createElite3ShipMesh(userOpts) {
   function hx(h) { return [((h >> 16) & 255) / 255, ((h >> 8) & 255) / 255, (h & 255) / 255]; }
   function rng(seed) { let s = seed >>> 0; return () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296); }
   function noise3(x, y, z) { return Math.sin(x * 1.7 + y * 2.3) * Math.cos(z * 2.1 + x * 1.3); }
-  function mkCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+  function mkCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; try { c.getContext('2d', { willReadFrequently: true }); } catch (e) {} return c; }   // canvas in memoria (non accelerato): il caricamento della texture sulla scheda video da PC non può uscire vuoto/nero
   function pick(f) { try { return f(); } catch (e) { return undefined; } }
 
   /* ═════════════════════ COSTRUTTORE DI GEOMETRIE ═════════════════════ */
@@ -3242,7 +3242,7 @@ function createElite3ShipMesh(userOpts) {
   const TOON_FS = 'uniform float uFlutter; uniform sampler2D uMap; uniform float uUseMap; uniform vec3 uLight; uniform vec3 uView; uniform float uSpec; varying vec3 vColor; varying vec3 vN; varying vec2 vUv; varying vec3 vP; uniform float uGrainLo; uniform float uGrainHi; uniform float uDark; uniform float uGloss;\n' +
     'float hs(vec3 p){ return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }\n' +
     'float vn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(mix(hs(i), hs(i + vec3(1,0,0)), f.x), mix(hs(i + vec3(0,1,0)), hs(i + vec3(1,1,0)), f.x), f.y), mix(mix(hs(i + vec3(0,0,1)), hs(i + vec3(1,0,1)), f.x), mix(hs(i + vec3(0,1,1)), hs(i + vec3(1,1,1)), f.x), f.y), f.z); }\n' +
-    'void main(){ vec3 base = vColor * uDark; if (uUseMap > 0.5) { vec4 t = texture2D(uMap, vUv, -0.8); if (t.a < 0.45) discard; vec3 lo = texture2D(uMap, vUv, 2.2).rgb; vec3 tc = clamp(t.rgb + (t.rgb - lo) * 1.15, 0.0, 1.6); base *= tc * mix(0.7, 1.0, smoothstep(0.08, 0.3, dot(tc, vec3(0.299, 0.587, 0.114)))); }\n' +
+    'void main(){ vec3 base = vColor * uDark; if (uUseMap > 0.5) { vec4 t = texture2D(uMap, vUv, -0.8); vec3 lo = texture2D(uMap, vUv, 2.2).rgb; if (t.a < 0.45) discard; vec3 tc = clamp(t.rgb + (t.rgb - lo) * 1.15, 0.0, 1.6); base *= tc * mix(0.7, 1.0, smoothstep(0.08, 0.3, dot(tc, vec3(0.299, 0.587, 0.114)))); }\n' +
     '  vec3 N = normalize(vN); if (!gl_FrontFacing) N = -N; vec3 L = normalize(uLight);\n' +
     '  float dif = pow(clamp(dot(N, L) * 0.5 + 0.5, 0.0, 1.0), 2.3);\n' +
     '  vec3 amb = mix(vec3(0.45, 0.40, 0.35), vec3(0.58, 0.62, 0.70), N.y * 0.5 + 0.5);\n' +
@@ -3346,7 +3346,7 @@ function createElite4ShipMesh(userOpts) {
   function hx(h) { return [((h >> 16) & 255) / 255, ((h >> 8) & 255) / 255, (h & 255) / 255]; }
   function rng(seed) { let s = seed >>> 0; return () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296); }
   function noise3(x, y, z) { return Math.sin(x * 1.7 + y * 2.3) * Math.cos(z * 2.1 + x * 1.3); }
-  function mkCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+  function mkCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; try { c.getContext('2d', { willReadFrequently: true }); } catch (e) {} return c; }   // canvas in memoria (non accelerato): il caricamento della texture sulla scheda video da PC non può uscire vuoto/nero
   function pick(f) { try { return f(); } catch (e) { return undefined; } }
 
   /* ═════════════════════ COSTRUTTORE DI GEOMETRIE ═════════════════════ */
@@ -4290,7 +4290,7 @@ function drawEmblem(g, cx, cy, R, rand, pxu) {
   const TOON_FS = 'uniform float uTime; uniform float uLava; uniform float uFlutter; uniform sampler2D uMap; uniform float uUseMap; uniform vec3 uLight; uniform vec3 uView; uniform float uSpec; uniform vec4 uEmb; varying vec3 vColor; varying vec3 vN; varying vec2 vUv; varying vec3 vP; uniform float uGrainLo; uniform float uGrainHi;\n' +
     'float hs(vec3 p){ return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }\n' +
     'float vn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(mix(hs(i), hs(i + vec3(1,0,0)), f.x), mix(hs(i + vec3(0,1,0)), hs(i + vec3(1,1,0)), f.x), f.y), mix(mix(hs(i + vec3(0,0,1)), hs(i + vec3(1,0,1)), f.x), mix(hs(i + vec3(0,1,1)), hs(i + vec3(1,1,1)), f.x), f.y), f.z); }\n' +
-    'void main(){ vec3 base = vColor; if (uUseMap > 0.5) { vec4 t = texture2D(uMap, vUv, -0.8); if (t.a < 0.45) discard; vec3 lo = texture2D(uMap, vUv, 2.2).rgb; vec3 tc = clamp(t.rgb + (t.rgb - lo) * 1.15, 0.0, 1.6); base *= tc * mix(0.7, 1.0, smoothstep(0.08, 0.3, dot(tc, vec3(0.299, 0.587, 0.114)))); }\n' +
+    'void main(){ vec3 base = vColor; if (uUseMap > 0.5) { vec4 t = texture2D(uMap, vUv, -0.8); vec3 lo = texture2D(uMap, vUv, 2.2).rgb; if (t.a < 0.45) discard; vec3 tc = clamp(t.rgb + (t.rgb - lo) * 1.15, 0.0, 1.6); base *= tc * mix(0.7, 1.0, smoothstep(0.08, 0.3, dot(tc, vec3(0.299, 0.587, 0.114)))); }\n' +
     '  vec3 N = normalize(vN); if (!gl_FrontFacing) N = -N; vec3 L = normalize(uLight);\n' +
     '  float dif = pow(clamp(dot(N, L) * 0.5 + 0.5, 0.0, 1.0), 2.3);\n' +
     '  vec3 amb = mix(vec3(0.45, 0.40, 0.35), vec3(0.58, 0.62, 0.70), N.y * 0.5 + 0.5);\n' +
@@ -4412,7 +4412,7 @@ function valkCreateShip(userOpts) {
   function hx(h) { const f = c => Math.pow(c / 255, 2.2); return [f((h >> 16) & 255), f((h >> 8) & 255), f(h & 255)]; }
   function rng(seed) { let s = seed >>> 0; return () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296); }
   function noise3(x, y, z) { return Math.sin(x * 1.7 + y * 2.3) * Math.cos(z * 2.1 + x * 1.3); }
-  function mkCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+  function mkCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; try { c.getContext('2d', { willReadFrequently: true }); } catch (e) {} return c; }   // canvas in memoria (non accelerato): il caricamento della texture sulla scheda video da PC non può uscire vuoto/nero
 
   /* ═════════════════════ COSTRUTTORE DI GEOMETRIE ═════════════════════ */
   const WHITE = [1, 1, 1];
@@ -5740,7 +5740,7 @@ function iceCreateShip(userOpts) {
   function hx(h) { const f = c => Math.pow(c / 255, 2.2); return [f((h >> 16) & 255), f((h >> 8) & 255), f(h & 255)]; }
   function rng(seed) { let s = seed >>> 0; return () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296); }
   function noise3(x, y, z) { return Math.sin(x * 1.7 + y * 2.3) * Math.cos(z * 2.1 + x * 1.3); }
-  function mkCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+  function mkCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; try { c.getContext('2d', { willReadFrequently: true }); } catch (e) {} return c; }   // canvas in memoria (non accelerato): il caricamento della texture sulla scheda video da PC non può uscire vuoto/nero
 
   /* ═════════════════════ COSTRUTTORE DI GEOMETRIE ═════════════════════ */
   const WHITE = [1, 1, 1];
