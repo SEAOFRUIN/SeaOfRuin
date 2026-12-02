@@ -55,6 +55,27 @@ document.addEventListener('wheel',function(e){if(e.ctrlKey)e.preventDefault();},
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
 <script>
+/* DIAGNOSI BLOCCHI (parte 2): registra le funzioni che durano più di 40 ms. Si legge nel contatore FPS alla voce «colpa». */
+(function () {
+  const L = window.__SLOW = [], now = () => performance.now();
+  const note = (w, d) => { if (d < 40) return; L.push({ w, d, t: now() }); if (L.length > 40) L.shift(); };
+  const nm = f => f.name || String(f).replace(/\s+/g, ' ').slice(0, 48);
+  const wrap = (f, k) => typeof f !== 'function' ? f : function () { const t0 = now(); try { return f.apply(this, arguments); } finally { note(k + ' ' + nm(f), now() - t0); } };
+  const si = window.setInterval, st = window.setTimeout;
+  window.setInterval = function (f, m) { const a = [].slice.call(arguments, 2); return si.call(window, wrap(f, 'timer'), m, ...a); };
+  window.setTimeout = function (f, m) { const a = [].slice.call(arguments, 2); return st.call(window, wrap(f, 'timeout'), m, ...a); };
+  const jp = JSON.parse, js = JSON.stringify;
+  JSON.parse = function (s) { const t0 = now(), v = jp.apply(this, arguments); note('JSON.parse ' + ((s && s.length || 0) >> 10) + ' KB', now() - t0); return v; };
+  JSON.stringify = function () { const t0 = now(), v = js.apply(this, arguments); note('JSON.stringify ' + ((v && v.length || 0) >> 10) + ' KB', now() - t0); return v; };
+  try { const ss = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { const t0 = now(); try { return ss.apply(this, arguments); } finally { note('localStorage.set ' + k + ' ' + ((String(v).length) >> 10) + ' KB', now() - t0); } }; } catch (e) {}
+  try {
+    const d = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'onmessage');
+    if (d && d.set) Object.defineProperty(WebSocket.prototype, 'onmessage', { configurable: true, enumerable: d.enumerable, get: d.get,
+      set(f) { d.set.call(this, typeof f !== 'function' ? f : function (e) { const t0 = now(); try { return f.call(this, e); } finally { note('rete ' + ((e && e.data && e.data.length || 0) >> 10) + ' KB', now() - t0); } }); } });
+  } catch (e) {}
+})();
+</script>
+<script>
 function startGame(THREE) {
 const SOC = { uid: null, chat: null, top: null, list: null, welcome: null, sentAt: 0, warned: false };
 /* ---------- ONLINE (Firebase): account, salvataggio nel cloud, profilo pubblico e presenza ----------
@@ -965,9 +986,58 @@ function dockShadow(scene) {
   m.renderOrder = 2; m.frustumCulled = false; scene.add(m);
 }
 
+/* ---------- MAPPA 2: isolette piccole (3D, come quelle della Mappa 1) con l'acqua bassa e la schiuma che lambisce la riva ----------
+   Posizioni scelte con un generatore casuale fisso (uguali per tutti i capitani), lontane dalle isole della mappa, dai bordi e dal punto di arrivo.
+   Si entrano nelle collisioni come le altre isole (vengono aggiunte alla stessa lista). */
+const MAP2_ISLETS = { count: 16, rMin: 30, rMax: 50 };   // quante e quanto grandi (raggio in unità mondo; quelle della Mappa 1 vanno da 52 a 138)
+function addMap2Islets(scene, noiseTex, w) {
+  const rng = makeRng(2102), leafTex = makeLeafTexture();
+  const ax = colToX(30), ay = rowToZ(38) * SIN_E;                               // punto di arrivo in Mappa 2: tenerlo libero
+  const x0 = MAP.x0 + 800, x1 = MAP.x1 - 800, y0 = MAP.z0 * SIN_E + 800, y1 = MAP.z1 * SIN_E - 800;
+  let n = 0;
+  for (let t = 0; t < 8000 && n < MAP2_ISLETS.count; t++) {
+    const cx = lerp(x0, x1, rng()), cy = lerp(y0, y1, rng()), R = lerp(MAP2_ISLETS.rMin, MAP2_ISLETS.rMax, rng());
+    if (Math.hypot(cx - ax, cy - ay) < 900) continue;
+    if (w.clearance(cx, cy / SIN_E) < 300) continue;                              // lontano da isole e isolette già messe
+    if (w.islands.some(o => Math.hypot((o.bx0 + o.bx1) / 2 - cx, (o.by0 + o.by1) / 2 - cy) < 520)) continue;
+    const r2 = makeRng(700 + n), ex = 0.85 + r2() * 0.45, rot = r2() * 3, pts = [];
+    for (let i = 0; i < 12; i++) {
+      const a = i / 12 * Math.PI * 2, k = R * (0.68 + r2() * 0.6), px = Math.cos(a) * k * ex, py = Math.sin(a) * k * 0.74;
+      pts.push([cx + px * Math.cos(rot * 0.3) - py * Math.sin(rot * 0.3), cy + px * Math.sin(rot * 0.3) + py * Math.cos(rot * 0.3)]);
+    }
+    const isl = new Island(smoothPoly(pts, 5, 7, 90 + n), 90 + n);
+    const wood = new Builder(), leaf = new Builder(), spots = [];
+    const ground = (x, z) => Math.max(0, isl.height(x, z * SIN_E));
+    const palmAt = (x, z, h) => { const y = ground(x, z); palm(wood, leaf, [x, y - 0.5, z], h, rng); spots.push({ X: x - 5, Y: z * SIN_E - 3, r: 19 + rng() * 9 }); };
+    const bushAt = (x, z, r) => { const y = ground(x, z); bush(wood, leaf, [x, y, z], r, rng); spots.push({ X: x - 3, Y: z * SIN_E - 1, r: r * 1.3 }); };
+    const rockAt = (x, z, rx, ry) => { const y = ground(x, z); wood.rock([x, y + ry * 0.35, z], rx, ry, rx * 0.85, shade(hex(rng() < 0.5 ? 0x6d5436 : 0x5b4a35), 0.85 + rng() * 0.35), rng); spots.push({ X: x - 4, Y: z * SIN_E + 2, r: rx * 0.9 }); };
+    const scatter = (count, minD, gap, fn) => {
+      const done = [];
+      for (let k = 0; k < count * 30 && done.length < count; k++) {
+        const X = lerp(isl.bx0, isl.bx1, rng()), Y = lerp(isl.by0, isl.by1, rng());
+        if (isl.sd(X, Y) > -minD || done.some(q => Math.hypot(q[0] - X, q[1] - Y) < gap)) continue;
+        done.push([X, Y]); fn(X, Y / SIN_E);
+      }
+    };
+    scatter(Math.max(2, Math.round(R * R / 900)), 18, 21, (x, z) => palmAt(x, z, 26 + rng() * 18));
+    scatter(Math.max(2, Math.round(R * R / 600)), 16, 16, (x, z) => bushAt(x, z, 8 + rng() * 9));
+    scatter(2 + Math.round(R / 40), 6, 24, (x, z) => rockAt(x, z, 6 + rng() * 9, 5 + rng() * 10));
+    scene.add(isl.shoreMesh(noiseTex));                                          // acque basse turchesi + schiuma che sale e scende sulla riva
+    scene.add(isl.terrainMesh(spots));
+    if (wood.p.length) scene.add(new THREE.Mesh(wood.geometry(), litMaterial({ flutter: 1.1, spec: 0.02 })));
+    if (leaf.p.length) scene.add(new THREE.Mesh(leaf.geometry(), litMaterial({ map: leafTex, flutter: 1.5, spec: 0.1, gloss: 10, gain: 1.04 })));
+    w.islands.push(isl); n++;
+  }
+}
+const NO_ISLANDS = true;   // true = nessuna isola nelle Mappe 2-5 (niente grafica, niente ostacoli); la Mappa 1 le mantiene; metti false per riaverle ovunque
 function createWorld(scene, noiseTex, map) {
   const mp = map === undefined ? curMap : map;
-  if (mp === 1) return createWorldIsl(scene, noiseTex, ISL2, true);
+  if (NO_ISLANDS && mp !== 0) {                                                   // mp 0 = Mappa 1: isole originali; le altre mappe non hanno isole...
+    const islands = [], w0 = { islands, clearance(x, z) { let b = 999; const Y = z * SIN_E; for (const i of islands) b = Math.min(b, i.sd(x, Y)); return b; } };
+    if (mp === 1) addMap2Islets(scene, noiseTex, w0);                              // ...tranne la Mappa 2, che ha solo le sue isolette
+    return w0;
+  }
+  if (mp === 1) { const w2 = createWorldIsl(scene, noiseTex, ISL2, true); addMap2Islets(scene, noiseTex, w2); return w2; }   // Mappa 2: le sue isole + isolette 3D
   if (mp === 2) return createWorldIsl(scene, noiseTex, ISL3, false, true);   // Mappa 3: isole vulcaniche, con colate di lava in mare
   if (mp === 3) return createWorldIsl(scene, noiseTex, ISL4, false, true);   // Mappa 4: isole di lava, nessuna acqua bassa turchese, con colate di lava in mare
   if (mp === 4) return createWorldIsl(scene, noiseTex, ISL5, false);   // Mappa 5: Mare di Ghiaccio
@@ -1815,6 +1885,7 @@ function createElite2ShipMesh(userOpts) {
 
   /* lastra a doppia faccia con spessore (vele, bandiere): Pfn(u,v) → punto; front = verso della faccia "davanti" */
   function sheet(b, Pfn, NU, NV, thick, front, o) {
+    if (SAIL_LOD && NU * NV >= 200) { NU = Math.max(8, Math.round(NU * 0.5)); NV = Math.max(6, Math.round(NV * 0.55)); }   // vele: la stoffa è liscia e ondeggia piano, 32x22 celle erano sub-pixel; metà celle = stessa resa con ~4 volte meno triangoli (telefono e tablet)
     const e = 0.03, G = [];
     for (let i = 0; i <= NU; i++) {
       G.push([]);
@@ -2665,6 +2736,7 @@ function createElite3ShipMesh(userOpts) {
 
   /* lastra a doppia faccia con spessore (vele, bandiere): Pfn(u,v) → punto; front = verso della faccia "davanti" */
   function sheet(b, Pfn, NU, NV, thick, front, o) {
+    if (SAIL_LOD && NU * NV >= 200) { NU = Math.max(8, Math.round(NU * 0.5)); NV = Math.max(6, Math.round(NV * 0.55)); }   // vele: la stoffa è liscia e ondeggia piano, 32x22 celle erano sub-pixel; metà celle = stessa resa con ~4 volte meno triangoli (telefono e tablet)
     const e = 0.03, G = [];
     for (let i = 0; i <= NU; i++) {
       G.push([]);
@@ -3563,6 +3635,7 @@ function createElite4ShipMesh(userOpts) {
 
   /* lastra a doppia faccia con spessore (vele, bandiere): Pfn(u,v) → punto; front = verso della faccia "davanti" */
   function sheet(b, Pfn, NU, NV, thick, front, o) {
+    if (SAIL_LOD && NU * NV >= 200) { NU = Math.max(8, Math.round(NU * 0.5)); NV = Math.max(6, Math.round(NV * 0.55)); }   // vele: la stoffa è liscia e ondeggia piano, 32x22 celle erano sub-pixel; metà celle = stessa resa con ~4 volte meno triangoli (telefono e tablet)
     const e = 0.03, G = [];
     for (let i = 0; i <= NU; i++) {
       G.push([]);
@@ -4629,6 +4702,7 @@ function valkCreateShip(userOpts) {
 
   /* lastra a doppia faccia con spessore (vele, bandiere) */
   function sheet(b, Pfn, NU, NV, thick, front, o) {
+    if (SAIL_LOD && NU * NV >= 200) { NU = Math.max(8, Math.round(NU * 0.5)); NV = Math.max(6, Math.round(NV * 0.55)); }   // vele: la stoffa è liscia e ondeggia piano, 32x22 celle erano sub-pixel; metà celle = stessa resa con ~4 volte meno triangoli (telefono e tablet)
     const e = 0.03, G = [];
     for (let i = 0; i <= NU; i++) {
       G.push([]);
@@ -5965,6 +6039,7 @@ function iceCreateShip(userOpts) {
 
   /* lastra a doppia faccia con spessore (vele, bandiere) */
   function sheet(b, Pfn, NU, NV, thick, front, o) {
+    if (SAIL_LOD && NU * NV >= 200) { NU = Math.max(8, Math.round(NU * 0.5)); NV = Math.max(6, Math.round(NV * 0.55)); }   // vele: la stoffa è liscia e ondeggia piano, 32x22 celle erano sub-pixel; metà celle = stessa resa con ~4 volte meno triangoli (telefono e tablet)
     const e = 0.03, G = [];
     for (let i = 0; i <= NU; i++) {
       G.push([]);
@@ -8768,6 +8843,7 @@ const TABLET_DEV = !PHONE_DEV && (() => {
   return coarse || mobileUA;                                // un portatile con touchscreen resta PC (puntatore preciso + hover)
 })();
 const DEV_CLASS = PHONE_DEV ? 'phone' : TABLET_DEV ? 'tablet' : 'pc';
+var SAIL_LOD = PHONE_DEV || TABLET_DEV;                      // vele a mesh più leggera su telefono e tablet (var: definito prima di costruire qualsiasi nave)
 const DYN_MIN_FPS = PHONE_DEV ? 27 : 58;                    // soglia di fps REALI sotto cui la risoluzione automatica interviene (PC/tablet 58, smartphone 30)
 const FLEX_STEP = PHONE_DEV ? 1 / 30 : 1 / 60;              // vele e bandiere delle navi di design: aggiornamento CPU (smartphone 30 Hz, altri 60 Hz: il moto è lentissimo)
 /* ---------- Impostazioni grafiche (Impostazioni > Grafica): si salvano sul dispositivo ---------- */
@@ -8783,6 +8859,7 @@ const renderer = new THREE.WebGLRenderer({ canvas: $('#sea'), antialias: GSET.aa
   const MAX_ANISO = renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1;
   Object.defineProperty(THREE.Texture.prototype, 'anisotropy', { configurable: true, get() { return this._an || 1; }, set(v) { this._an = GSET.aniso === 0 ? 1 : MAX_ANISO; } });   // texture nitide: si cambia dalle Impostazioni, vale dal prossimo avvio
 }
+renderer.info.autoReset = false;                    // diagnosi: chiamate e triangoli si contano per immagine intera (mare + scena)
 renderer.setClearColor(0x03080f, 1);               // fuori dalla griglia non c'è mare
 const scene = new THREE.Scene();
 const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 6000);
@@ -8848,12 +8925,12 @@ const eliteOf = uid => { const p = SOC.list && SOC.list.find(q => q.uid === uid)
 /* ---------- OMBRA DELLA NAVE (vele comprese) E GALLEGGIAMENTO: modifica qui i valori ----------
    Solo la nave del giocatore proietta l'ombra. Il mare non cambia: un piano trasparente (ShadowMaterial) mostra solo l'ombra.
    Telefono: mappa 512, ombra senza sfumatura, aggiornata a metà frequenza; si spegne da sola se la risoluzione dinamica scende molto. */
-const SHADOW_CFG = { on: true, map: PHONE_DEV ? 512 : 1024, half: 220, opacity: 0.34, every: PHONE_DEV || TABLET_DEV ? 2 : 1 };
+const SHADOW_CFG = { on: true, map: PHONE_DEV || TABLET_DEV ? 512 : 1024, half: 220, opacity: 0.34, every: PHONE_DEV || TABLET_DEV ? 2 : 1 };
 const SWELL = { on: true, heave: 1.1, pitch: 1.4, roll: 1.8 };   // onda lunga in più sul beccheggio già esistente: stessa onda disegnata dal mare
 const shipShadow = (() => {
   if (!SHADOW_CFG.on) return null;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = PHONE_DEV ? THREE.BasicShadowMap : THREE.PCFShadowMap;
+  renderer.shadowMap.type = PHONE_DEV || TABLET_DEV ? THREE.BasicShadowMap : THREE.PCFShadowMap;
   renderer.shadowMap.autoUpdate = false;                       // si aggiorna a mano, quando serve
   const light = new THREE.DirectionalLight(0xffffff, 0.001);   // luce quasi invisibile: calcola solo l'ombra, i colori delle navi non cambiano
   light.castShadow = true;
@@ -8878,7 +8955,7 @@ const shipShadow = (() => {
   return {
     follow(s, x, z) {
       arm(s.root);
-      const lo = PHONE_DEV && dynRes < 0.7;                    // telefono in difficoltà: niente ombra proiettata
+      const lo = (PHONE_DEV || TABLET_DEV) && (dynRes < 0.7 || seaK < 0.5);   // telefono/tablet in difficoltà: niente ombra proiettata
       catcher.visible = !lo;
       light.target.position.set(x, 0, z);
       light.position.set(x + LIGHT_DIR.x * 900, LIGHT_DIR.y * 900, z + LIGHT_DIR.z * 900);   // stessa direzione del sole delle navi
@@ -12270,6 +12347,7 @@ function makeNpc3D(t, X, Z) {
   }
   obj.scale.multiplyScalar(k);
   obj.position.set(X, 0, Z);
+  { const umw = obj.updateMatrixWorld; obj.updateMatrixWorld = function (force) { if (this.visible === false) return; umw.call(this, force); }; }   // prestazioni: nave/mostro non inquadrato = nessun calcolo di matrici (si riprende da solo quando torna visibile)
   const root = document.createElement('div'); root.className = 'npc t' + t.lv;
   const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = '[Lv.' + t.lv + '] ' + t.name;
   if (t.mboss || t.key === 'boss' || /^boss[2345]$/.test(t.key)) {                  // "?": mostra cosa può droppare il boss mostro
@@ -16904,7 +16982,7 @@ window.addEventListener('blur', () => panKeys.clear());
 
 /* ---------- nebbia leggera fuori dal campo visivo ---------- */
 const FOG_ALPHA = 0.17;                                       // densità del velo (più alto = più fitta)
-const FOG_RES = PHONE_DEV ? 6 : 4;                                            // disegnata a risoluzione ridotta: morbida e leggera da calcolare
+const FOG_RES = PHONE_DEV ? 6 : TABLET_DEV ? 5 : 4;                                            // disegnata a risoluzione ridotta: morbida e leggera da calcolare
 const fogCv = makeCanvas(2, 2); fogCv.id = 'fog';
 fogCv.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:100%;pointer-events:none';
 $('#sea').after(fogCv);                                       // sopra il mare, sotto interfaccia e finestre
@@ -16952,13 +17030,14 @@ function placeFog() {
 
 /* ---------- ridimensionamento e ciclo principale ---------- */
 let renderPR = 0;
-const GFX = PHONE_DEV ? { basso: 1.25, medio: 1.75, alto: 2.5, massimo: 3, ultra: 4 } : { basso: 2, medio: 3, alto: 5 };   // telefono: prima 2 / 2.5 / 3 (troppo pesante)
+const GFX = PHONE_DEV ? { basso: 1.25, medio: 1.75, alto: 2.5, massimo: 3, ultra: 4 } : TABLET_DEV ? { basso: 1.25, medio: 1.75, alto: 2.5 } : { basso: 2, medio: 3, alto: 5 };   // tablet: prima 2 / 3 / 5 (troppo pesante per le GPU mobili)   // telefono: prima 2 / 2.5 / 3 (troppo pesante)
 /* RISOLUZIONE AUTOMATICA calibrata per piattaforma.
    Misura gli FPS REALI (finestre di ~1,2 s) e interviene SOLO se restano sotto la soglia del dispositivo: PC e tablet < 58 fps, smartphone < 30 fps
    (con "Limite 30 immagini/s" attivo la soglia scende a 26). Abbassa il pixelRatio a piccoli passi (4-15%, più grandi solo se si è molto sotto)
    e non tocca mai texture, anisotropia o mipmap. Il preset scelto (x2, x3...) resta il massimo: non risale da solo, così non ci sono scatti da ridimensionamento. */
-const DYN_FLOOR = PHONE_DEV ? 0.7 : 0.6;                                       // mai sotto il 60% del preset (e comunque mai sotto 1 pixel per punto)
+const DYN_FLOOR = PHONE_DEV ? 0.7 : TABLET_DEV ? 0.55 : 0.6;                                       // mai sotto il 60% del preset (e comunque mai sotto 1 pixel per punto)
 let dynRes = 1, dynBad = 0, dynN = 0, dynT0 = 0, dynPrev = 0, dynWin = 0, dynLow = 0;
+let seaAuto = PHONE_DEV, seaK = 0.5;   // seaAuto: il mare si disegna a mezza risoluzione da solo (solo telefono/tablet) · seaK: fattore del mare in quel caso
 function dynResTick(now) {
   if (!GSET.dyn) { dynPrev = now; dynWin = 0; dynN = 0; dynLow = 0; return; }
   const ms = now - dynPrev; dynPrev = now;
@@ -16971,16 +17050,22 @@ function dynResTick(now) {
   if (fps >= min) { dynLow = 0; return; }
   if (++dynLow < 2) return;                                   // serve la conferma di due finestre di fila: un singolo scatto non fa scendere la risoluzione
   dynLow = 0;
-  if (dynRes <= DYN_FLOOR + 0.001) return;
+  if ((PHONE_DEV || TABLET_DEV) && !seaAuto && !GSET.seaHalf) { seaAuto = true; renderPR = 0; dynT0 = now + 1500; return; }   // 1° passo: il mare costa più di tutto e a mezza risoluzione si nota poco
+  if (dynRes <= DYN_FLOOR + 0.001) {
+    if ((PHONE_DEV || TABLET_DEV) && seaAuto && seaK > 0.4) { seaK = 0.4; renderPR = 0; dynT0 = now + 1500; }   // ultimo passo: mare ancora più morbido (e niente ombra proiettata)
+    return;
+  }
   /* il costo di disegno è proporzionale ai pixel: il passo giusto è circa sqrt(fps/soglia), ma si procede a piccoli gradini */
   const step = clamp(1 - Math.sqrt(fps / min) * 0.98, 0.04, 0.15);
   dynRes = Math.max(DYN_FLOOR, dynRes - step); renderPR = 0; dynT0 = now + 1500;   // pausa per far assestare la nuova risoluzione
 }
 let gfxLevel = 'medio';
+try { if (TABLET_DEV && !localStorage.getItem('sor_gfx_t2')) { localStorage.setItem('sor_gfx_t2', '1'); localStorage.removeItem('sor_gfx'); } } catch (e) {}   // una tantum: i vecchi preset del tablet (x2/x3/x5) vengono ricalcolati
 if (!PHONE_DEV) try {   // PC e tablet potenti (riconosciuti dalla scheda video): partono da "alto"
   const gl = renderer.getContext(), x = gl.getExtension('WEBGL_debug_renderer_info');
   const gpu = String(gl.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
-  if ((navigator.hardwareConcurrency || 0) >= 8 && (navigator.deviceMemory || 8) >= 8 && /RTX|GTX ?(10[6-8]0|16\d0)|Radeon RX ?[5-9]\d{3}|Apple M\d|Adreno[^,]*7[34]\d|Immortalis/i.test(gpu)) gfxLevel = 'alto';
+  if (TABLET_DEV) gfxLevel = /Mali-(T\d+|G\d{2}\b)|Adreno[^,]*\b([1-5]\d\d|6[0-4]\d)\b|PowerVR|Mali-4\d\d/i.test(gpu) ? 'basso' : 'medio';   // tablet: GPU di fascia media/bassa (Mali-G7x, Adreno 5xx/6xx) partono da x1,25
+  else if ((navigator.hardwareConcurrency || 0) >= 8 && (navigator.deviceMemory || 8) >= 8 && /RTX|GTX ?(10[6-8]0|16\d0)|Radeon RX ?[5-9]\d{3}|Apple M\d|Adreno[^,]*7[34]\d|Immortalis/i.test(gpu)) gfxLevel = 'alto';
 } catch (e) {}
 try { const v = localStorage.getItem('sor_gfx'); if (GFX[v]) gfxLevel = v; } catch (e) {}
 function setGfx(v) { gfxLevel = v; dynRes = 1; try { localStorage.setItem('sor_gfx', v); } catch (e) {} renderPR = 0; resize(); }
@@ -16992,9 +17077,9 @@ function applyPixelRatio(w = innerWidth, h = innerHeight) {
   if (q === renderPR) return;
   renderPR = q;
   renderer.setPixelRatio(q); renderer.setSize(w, h, false);
-  const hk = seaHalfOn ? 0.5 : 1;
+  const hk = seaHalfOn ? seaK : 1;
   sea.material.uniforms.uRes.value.set(w * q * hk, h * q * hk);
-  if (seaHalfOn) seaRT.setSize(Math.max(2, Math.round(w * q * 0.5)), Math.max(2, Math.round(h * q * 0.5)));
+  if (seaHalfOn) seaRT.setSize(Math.max(2, Math.round(w * q * seaK)), Math.max(2, Math.round(h * q * seaK)));
 }
 function resize() {
   const w = window.innerWidth, h = window.innerHeight, tall = h > w, fit = Math.min(w / 1366, h / 768);
@@ -17044,17 +17129,59 @@ function updateRadar() {
 }
 /* contatore FPS (Impostazioni > Mostra contatore FPS) */
 let fpsEl = null, fpsN = 0, fpsT0 = 0;
+/* DIAGNOSI BLOCCHI: registra le pause lunghe (oltre 250 ms) e cosa è cambiato in quell'immagine: js/gl = tempo del gioco e del disegno, prog = shader compilati,
+   geo/tex = geometrie e texture caricate sulla GPU, npc = navi e mostri in gioco, long = attività lunga del browser (GC, rete, salvataggi). Si legge nel contatore FPS. */
+const HITCH = { last: '', cul: '', hp: 0, t: 0, n: 0, lt: 0, pj: 0, pg: 0, pt: 0, progs: 0, geo: 0, tex: 0 };
+try { new PerformanceObserver(l => { for (const e of l.getEntries()) if (e.duration > 120) HITCH.lt = Math.round(e.duration); }).observe({ entryTypes: ['longtask'] }); } catch (e) {}
+function hitchLog(kind, ms) {
+  const i = renderer.info, pr = (i.programs || []).length, sgn = v => (v >= 0 ? '+' : '') + v;
+  HITCH.last = kind + ' ' + Math.round(ms) + ' ms · js ' + Math.round(HITCH.pj) + ' · gl ' + Math.round(HITCH.pg) + ' · prog ' + pr + ' (' + sgn(pr - HITCH.progs) + ') · geo ' + sgn(i.memory.geometries - HITCH.geo) + ' · tex ' + sgn(i.memory.textures - HITCH.tex) + ' · npc ' + npcs.length + (HITCH.lt ? ' · long ' + HITCH.lt + ' ms' : '');
+  const tn = performance.now(), hp = performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : 0;
+  HITCH.last += ' · heap ' + hp + ' MB (' + sgn(hp - HITCH.hp) + ')';
+  const w = (window.__SLOW || []).filter(e => tn - e.t < ms + 500).sort((a, b) => b.d - a.d).slice(0, 3).map(e => e.w + ' ' + Math.round(e.d) + ' ms').join('  |  ');
+  HITCH.cul = w || 'nessuna funzione lenta: probabile pulizia della memoria (GC), vedi heap';
+  HITCH.t = tn; HITCH.n++; HITCH.lt = 0;
+}
+function hitchGap(gap) {                       // pausa tra due immagini: se il disegno precedente non basta a spiegarla, il blocco viene da fuori (GC, rete, salvataggio)
+  if (!HITCH.pt || document.hidden || gap < 300) return;
+  if (HITCH.pt < gap * 0.6) hitchLog('fuori-disegno', gap);
+}
+function hitchEnd(js, gl) {
+  const i = renderer.info, tot = js + gl;
+  if (tot > 250) { HITCH.pj = js; HITCH.pg = gl; hitchLog('nel-disegno', tot); }
+  HITCH.pj = js; HITCH.pg = gl; HITCH.pt = tot; HITCH.progs = (i.programs || []).length; HITCH.geo = i.memory.geometries; HITCH.tex = i.memory.textures; if (performance.memory) HITCH.hp = Math.round(performance.memory.usedJSHeapSize / 1048576);
+}
+/* DIAGNOSI (Impostazioni > Contatore FPS): js = tempo del codice del gioco per immagine, gl = tempo per inviare il disegno alla GPU.
+   Se js+gl sono molto sotto i ms disponibili (16 a 60 fps) e gli FPS restano bassi, il limite è la GPU (pixel/shader). Se sono alti, è la CPU.
+   Prova anche l'indirizzo con ?off=sea,isl,npc,ships,fog,fx per spegnere una parte alla volta e vedere quanto sale il contatore. */
+const OFF = new Set(((() => { try { return new URLSearchParams(location.search).get('off') || ''; } catch (e) { return ''; } })()).split(',').filter(Boolean));
+let dgJs = 0, dgGl = 0, dgN = 0, dgT0 = 0, dgLast = 0, dgTxt = '';
+function dgTris() {   // triangoli disegnati, per oggetto (solo quando il contatore FPS è acceso): trova chi pesa di più
+  const count = o => { let t = 0; o.traverseVisible(m => { const g = m.geometry; if (!(m.isMesh || m.isPoints) || !g || !g.attributes.position) return; let n = g.index ? g.index.count : g.attributes.position.count; if (g.drawRange && isFinite(g.drawRange.count)) n = Math.min(n, g.drawRange.count); if (m.isInstancedMesh) n *= m.count; t += m.isPoints ? 0 : n / 3; }); return t; };
+  const rows = [['mia', count(ship.root)]];
+  let sh = 0; ship.root.traverseVisible(m => { if (m.isMesh && m.castShadow && m.geometry && m.geometry.attributes.position) sh += (m.geometry.index ? m.geometry.index.count : m.geometry.attributes.position.count) / 3; });
+  rows.push(['ombra', sh]);
+  for (const n of npcs) if (n.vis && n.obj && n.obj.visible) rows.push([n.t.name.replace(/^(Nave|Galeone|Fregata|Brigantino|Vascello) /, '$1 ').slice(0, 16), count(n.obj)]);
+  let all = 0; for (const [, v] of rows) all += v;
+  rows.sort((a, b) => b[1] - a[1]);
+  return 'oggetti: ' + rows.slice(0, 6).map(([k, v]) => k + ' ' + Math.round(v / 1000) + 'k').join(' · ') + ' · navi in vista ' + (rows.length - 2);
+}
 function fpsMeterTick(now) {
   if (!GSET.fps) { if (fpsEl && fpsEl.style.display !== 'none') fpsEl.style.display = 'none'; return; }
-  if (!fpsEl) { fpsEl = document.createElement('div'); fpsEl.style.cssText = 'position:fixed;left:6px;top:6px;z-index:60;padding:2px 6px;border-radius:4px;background:rgba(0,0,0,.55);color:#9fffa8;font:bold 12px Tahoma,Verdana,sans-serif;pointer-events:none'; document.body.appendChild(fpsEl); }
+  if (!fpsEl) { fpsEl = document.createElement('div'); fpsEl.style.cssText = 'position:fixed;left:6px;top:6px;z-index:60;padding:2px 6px;border-radius:4px;background:rgba(0,0,0,.55);color:#9fffa8;font:bold 12px Tahoma,Verdana,sans-serif;pointer-events:none;white-space:pre'; document.body.appendChild(fpsEl); }
   if (fpsEl.style.display === 'none') fpsEl.style.display = 'block';
   fpsN++;
-  if (now - fpsT0 >= 500) { fpsEl.textContent = Math.round(fpsN * 1000 / (now - fpsT0)) + ' FPS · x' + (renderPR || 0).toFixed(2) + ' · ' + DEV_CLASS; fpsN = 0; fpsT0 = now; }
+  if (now - fpsT0 >= 500) { fpsEl.textContent = Math.round(fpsN * 1000 / (now - fpsT0)) + ' FPS · x' + (renderPR || 0).toFixed(2) + ' · ' + DEV_CLASS + (seaHalfOn ? ' · mare ' + seaK : '') + (dgN ? ' · js ' + (dgJs / dgN).toFixed(1) + ' · gl ' + (dgGl / dgN).toFixed(1) + ' ms · ' + renderer.info.render.calls + ' call · ' + Math.round(renderer.info.render.triangles / 1000) + 'k tri · ' + renderer.info.memory.textures + ' tex' + (OFF.size ? ' · OFF ' + [...OFF].join(',') : '') : '');
+    if (now - dgLast > 1000) { dgLast = now; try { dgTxt = dgTris(); } catch (e) { dgTxt = 'diagnosi: ' + e.message; } }
+    if (dgTxt) fpsEl.textContent += '\n' + dgTxt;
+    if (HITCH.n) fpsEl.textContent += '\nblocchi ' + HITCH.n + ' · ultimo ' + Math.round((now - HITCH.t) / 1000) + ' s fa: ' + HITCH.last + '\ncolpa: ' + HITCH.cul;
+    dgJs = dgGl = dgN = 0; fpsN = 0; fpsT0 = now; }
 }
 let lastRender = 0, lastRaf = 0, rafMs = 16.7, capNext = 0;
 function frame(now) {
   requestAnimationFrame(frame);
   /* telefono con schermo a 100+ Hz: una immagine su due (60 al secondo, più stabili e meno calore); a 60/90 Hz non cambia nulla */
+  if (lastRaf) hitchGap(now - lastRaf);
   rafMs += (clamp(now - lastRaf, 1, 50) - rafMs) * 0.1; lastRaf = now;
   if (PHONE_DEV && !GSET.hz && rafMs < 10 && now - lastRender < 12) return;
   /* limite 30 immagini/s: SOLO se l'utente lo accende a mano (Impostazioni > Prestazioni). Su PC e tablet non c'è nessun limite automatico:
@@ -17064,6 +17191,7 @@ function frame(now) {
     capNext = (now - capNext > 66) ? now + 33.333 : capNext + 33.333;
   }
   fpsMeterTick(now);
+  dgT0 = performance.now(); renderer.info.reset();
   lastRender = now; dynResTick(now);
   const dt = clamp((now - lastTime) / 1000, 0, 0.05); lastTime = now;
   if (!state.paused) {
@@ -17102,10 +17230,21 @@ function frame(now) {
   placeCamera(); placeLabels(); placeNpcs(); if (GSET.fx) placeFog(); placeShipTag(); netFrame(dt); botFrame(dt); updateFloats(dt); updateGate(); coordTick();
   radarWait += dt;
   if (radarWait > 0.1) { radarWait = 0; updateRadar(); }
-  const wantHalf = !!GSET.seaHalf && !sea.material.uniforms.uGrid.value;   // con la griglia accesa il mare resta a risoluzione piena (linee nitide)
+  const wantHalf = (!!GSET.seaHalf || seaAuto) && !sea.material.uniforms.uGrid.value;   // con la griglia accesa il mare resta a risoluzione piena (linee nitide)
   if (wantHalf !== seaHalfOn) { seaHalfOn = wantHalf; sea.visible = !wantHalf; seaQuad.visible = wantHalf; renderPR = 0; applyPixelRatio(); }
-  if (seaHalfOn) { renderer.setRenderTarget(seaRT); renderer.render(seaScene, camera); renderer.setRenderTarget(null); }
+  if (OFF.size) {   // solo per la diagnosi (?off=...)
+    if (OFF.has('sea')) { sea.visible = false; seaQuad.visible = false; }
+    if (OFF.has('isl')) for (const o of worlds[curMap].objs) o.visible = false;
+    if (OFF.has('npc')) for (const n of npcs) (n.obj || n.sprite).visible = false;
+    if (OFF.has('ships')) ship.root.visible = false;
+    if (OFF.has('fog')) fogCv.style.display = 'none';
+    if (OFF.has('hud')) { const hd = document.getElementById('hud'); if (hd) hd.style.display = 'none'; npcBox.style.display = 'none'; }
+  }
+  const dgR0 = performance.now();
+  if (OFF.has('gl')) return;   // diagnosi: niente disegno 3D (se gli FPS salgono a 60, il limite è la GPU; se no, è la pagina/interfaccia)
+  if (seaHalfOn && !OFF.has('sea')) { renderer.setRenderTarget(seaRT); renderer.render(seaScene, camera); renderer.setRenderTarget(null); }
   renderer.render(scene, camera);
+  const dgR1 = performance.now(); dgJs += dgR0 - dgT0; dgGl += dgR1 - dgR0; dgN++; hitchEnd(dgR0 - dgT0, dgR1 - dgR0);
 }
 window.addEventListener('resize', resize);
 
@@ -17289,7 +17428,9 @@ requestAnimationFrame(frame);
       if (navigator.connection && navigator.connection.saveData) return;   // risparmio dati attivo: niente lavoro extra
       while (!ME) await wait(1000);                            // niente lavoro pesante finché non hai fatto il login
       await wait(PHONE_DEV ? 12000 : 6000);                    // poi si lascia partire il gioco
-      await warm3d();                                          // 3D e miniature (la parte più lenta)
+      /* Telefono e tablet: niente precarico 3D in partita. Costruire le 7 navi Elite e compilare i loro shader blocca la pagina per 0,6-3 s alla volta
+         (i «blocchi fuori-disegno» del contatore FPS). Il menu Nave le prepara quando lo apri. Per riattivarlo: aggiungi ?warm=1 all'indirizzo. */
+      if (!(PHONE_DEV || TABLET_DEV) || /[?&]warm=1/.test(location.search)) await warm3d();   // 3D e miniature (la parte più lenta)
       await warmImages();                                      // poi le immagini grandi
       console.log('[Sea of Ruin] menu Nave e Magazzino precaricati');
     } catch (e) { console.warn('precaricamento interrotto', e); }
