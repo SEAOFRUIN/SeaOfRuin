@@ -89,7 +89,7 @@ html body #fortPan .fpb b::after{content:"";position:absolute;left:0;right:0;top
 html body #fortPan .fpb b::before{content:"";position:absolute;top:0;bottom:0;left:-45%;width:40%;pointer-events:none;background:linear-gradient(90deg,rgba(255,255,255,0),rgba(255,255,255,.6),rgba(255,255,255,0));transform:skewX(-20deg);animation:fpShine 2.6s ease-in-out infinite}
 @keyframes fpShine{0%{left:-45%}65%,100%{left:125%}}
 /* tasto menu e tasto chat: un po' piu' piccoli */
-body.phone #hud #pdock #pburger,body.phone #hud #pdock #pchatbtn{zoom:.85}
+body.phone #hud #pdock #pburger,body.phone #hud #pdock #pchatbtn,body.phone #hud #pdock #petBtn{zoom:.85}
 </style>
 </head>
 <body>
@@ -3254,7 +3254,7 @@ function fortTick(dt) {
     FORT.cd[i] = Math.max(1.5, FC.cd * (1 - FC.spdLv * fSk('spd')));   // ricarica fissa: un colpo ogni 4 secondi (meno con la skill velocita')
     const crit = Math.random() < FC.crit + FC.crtLv * fSk('crt');
     const dmg = Math.round(lerp(FC.dmg[0], FC.dmg[1], Math.random()) * (1 + FC.dmgLv * fSk('dmg')) * (wild ? FC.wild : 1) * (crit ? 1.8 : 1));
-    const by = fName(i); FORT.atk = { i, t: performance.now() };   // per il riquadro "torre che ti attacca"
+    const by = fName(i); FORT.atk = { i, t: performance.now() }; atkSeen('f' + i, { i });   // per il riquadro "torre che ti attacca"
     SND.boom();
     fireBall(wx, wz, Math.round(FORT.S * FORT.TS * FORT.TH * 15.5), state, 16 * shipK() + 8, PLAYER_HULL * 0.55 + 20, 40, () => damagePlayer(dmg, by), false, TOWER_BALL, { tw: 1 });
   }
@@ -3318,7 +3318,9 @@ const FORT_ICON = '<svg viewBox="0 0 40 48"><path d="M5 46l4-8h22l4 8z" fill="#7
 function fortLabel() { return { on: false }; }                                                                        // solo lo stato "visibile / a portata di tocco" (serve a fortAt): nessun elemento sullo schermo
 /* ---- ICONE DEI RIQUADRI: istantanea della grafica 3D vera (torre, nave, mostro, boss), scattata una volta per tipo e tenuta in memoria ---- */
 const ICO_CACHE = new Map();
-var ATK_NPC = null;                                                                                                  // ultimo NPC (nave, mostro, boss) che ti sta attaccando: { n, t }
+var ATKERS = new Map();                                    // chi ti sta attaccando: chiave -> { n | i | uid, t }
+function atkSeen(key, o) { const a = ATKERS.get(key); if (a) a.t = performance.now(); else ATKERS.set(key, Object.assign(o, { t: performance.now() })); }
+                                                                                                  
 function icoSnap(obj, o) {
   o = o || {};
   const R = renderer, W = 256, OUT = 112, hidden = [], vis = [];
@@ -3429,19 +3431,29 @@ function fortPanelMake() {
     d.innerHTML = '<div class="fpm"><img alt=""><div class="fb"></div></div><div class="fpi"><div class="fpn"></div><div class="fpb"><u></u><b></b><span class="fpt"><span class="fpv"></span><span class="fpx"></span></span><span class="fpp" style="display:none"></span></div></div>'; root.appendChild(d);
     return { d, nm: d.querySelector('.fpn'), cur: d.querySelector('.fpv'), max: d.querySelector('.fpx'), pct: d.querySelector('.fpp'), fill: d.querySelector('.fpb b'), ghost: d.querySelector('.fpb u'), img: d.querySelector('img'), fb: d.querySelector('.fb'),
       on: false, id: null, ik: '', nv: '', hv: '', pre: cls === 'atk' ? '⚔ ' : '' }; };
-  const p = { root, sel: mk('sel'), atk: mk('atk') }; document.body.appendChild(root); return p;
+  const p = { root, mk, sel: mk('sel'), atk: [] }; document.body.appendChild(root); return p;
 }
 /* bersaglio da mostrare in un riquadro: torre (k 'f') oppure NPC nave / mostro / boss (k 'n'); null = riquadro nascosto */
 function npcDesc(n) { return { k: 'n', id: n, ik: 'n|' + (n.t.key || n.t.model || '') + '|' + n.t.name, name: '[Lv.' + n.t.lv + '] ' + n.t.name, h: n.hp, m: n.maxHp, n }; }
 function fortDesc(i) { const t = fTw(i); return t && t.h > 0 ? { k: 'f', id: 'f' + i, ik: 'fort', name: fName(i), h: t.h, m: t.m, i } : null; }
-function tgtDesc(which, live) {
-  const now = performance.now();
-  if (which === 'sel') {
-    if (live && FORT.sel != null) return fortDesc(FORT.sel);
-    const n = selNpc; return n && !n.dead && !(n.dying > 0) && n.maxHp > 0 ? npcDesc(n) : null;
+function selDesc(live) {
+  if (live && FORT.sel != null) return fortDesc(FORT.sel);
+  if (selNpc) return !selNpc.dead && !(selNpc.dying > 0) && selNpc.maxHp > 0 ? npcDesc(selNpc) : null;
+  return null;
+}
+function atkDescs(live) {                                  // tutti quelli che ti stanno sparando, nell'ordine in cui hanno iniziato
+  const now = performance.now(), out = [];
+  for (const [key, a] of ATKERS) {
+    let d = null;
+    const fresh = !isDead && now - a.t < (a.n ? 3500 : 5000);
+    if (fresh) {
+      if (a.n) d = !a.n.dead && !(a.n.dying > 0) && a.n.maxHp > 0 && npcs.includes(a.n) ? npcDesc(a.n) : null;
+      else if (a.uid !== undefined) { const o = NET.others.get(a.uid); if (o && o.p > 0) d = { k: 'p', id: key, ik: 'p|' + a.uid, name: pvpName(o), h: o.p, m: 100, pc: true, n: { obj: o.mesh, t: {} } }; }
+      else if (live) d = fortDesc(a.i);
+    }
+    if (d) out.push(d); else ATKERS.delete(key);
   }
-  if (live && FORT.atk && now - FORT.atk.t < 5000) { const d = fortDesc(FORT.atk.i); if (d) return d; }          // la torre che ti ha sparato negli ultimi 5 secondi
-  const a = ATK_NPC; return a && !isDead && now - a.t < 3500 && !a.n.dead && !(a.n.dying > 0) && a.n.maxHp > 0 ? npcDesc(a.n) : null;   // il nemico che ti sta attaccando
+  return out;
 }
 function fortPanelSet(p, d) {                                                                                        // d = bersaglio da mostrare, null = nascondi
   const on = !!d;
@@ -3458,15 +3470,24 @@ function fortPanelSet(p, d) {                                                   
   const hv = Math.round(d.h) + '/' + Math.round(d.m);
   if (hv !== p.hv) {
     p.hv = hv; const k = clamp(d.h / d.m, 0, 1), w = (k * 100).toFixed(1) + '%';
-    p.cur.textContent = fmtNum(d.h); p.max.textContent = '/' + fmtNum(d.m); p.pct.textContent = Math.max(d.h > 0 ? 1 : 0, Math.round(k * 100)) + '%';
+    p.cur.textContent = d.pc ? Math.round(d.h) + '%' : fmtNum(d.h); p.max.textContent = d.pc ? '' : '/' + fmtNum(d.m); p.pct.textContent = Math.max(d.h > 0 ? 1 : 0, Math.round(k * 100)) + '%';
     p.fill.style.width = w; p.ghost.style.width = w;                                                                 // la scia chiara resta indietro: e' la vita appena tolta
   }
   if (fresh) { void p.d.offsetWidth; p.d.classList.remove('nt'); }
 }
 function fortPanels(live) {
-  if (!FORT.pan) { if (!live && !selNpc && !ATK_NPC) return; FORT.pan = fortPanelMake(); }
-  fortPanelSet(FORT.pan.sel, tgtDesc('sel', live));
-  fortPanelSet(FORT.pan.atk, tgtDesc('atk', live));
+  if (!FORT.pan) { if (!live && !selNpc && !ATKERS.size) return; FORT.pan = fortPanelMake(); }
+  const P = FORT.pan, list = atkDescs(live);
+  fortPanelSet(P.sel, selDesc(live));
+  const phone = document.body.classList.contains('phone'), u = uiScale;   // quanti riquadri stanno nello schermo
+  const room = innerHeight - (phone ? 136 : 176) * u - (phone ? 62 : 110), max = clamp(Math.floor(room / ((phone ? 38 : 47) * Math.max(1, u))) - 1, 1, 8);
+  const n = Math.min(list.length, max);
+  while (P.atk.length < n) P.atk.push(P.mk('atk'));
+  P.atk.forEach((box, i) => {
+    const d = i < n ? list[i] : null;
+    if (d && i === n - 1 && list.length > n) d.name += '  (+' + (list.length - n) + ')';
+    fortPanelSet(box, d);
+  });
 }
 function placeFort() {
   const live = curMap === 4 && FORT.root && FORT.isl;
@@ -3505,7 +3526,7 @@ function fortAt(e) {                                                            
 function selectFort(i) {
   pvpClear(); if (selNpc) { selNpc.sel = false; selNpc = null; }
   FORT.sel = i; approachT = 0;
-  toast('Bersaglio: ' + fName(i) + ' — premi Cannone per attaccare');
+  toast('Bersaglio: ' + fName(i) + ' — ' + TAP2 + ' o premi Cannone per attaccare');
 }
 /* ---- CONQUISTA: cadute tutte le torri durante l'assedio, l'isola passa alla gilda assediante ---- */
 async function fortConquer() {
@@ -13881,6 +13902,10 @@ const HELM_TYPES = {
   leggendaria: { name: 'Timone Leggendario', col: '#ffb03a', dodge: 0.05,  img: 'data:image/webp;base64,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' }
 };
 const HELM_ORDER = ['rara', 'epica', 'leggendaria'];
+/* CARPENTIERE: si compra al Negozio (una volta sola) e si monta nello slot CARPENTIERE del Magazzino: la nave ripara il 30% più in fretta */
+const CARP_TYPES = { mastro: { name: 'Carpentiere', price: 50000, bonus: 0.30, img: 'data:image/webp;base64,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' } };
+const carpStock = { mastro: 0 }; let carpSel = null;
+const carpBonus = () => carpSel ? CARP_TYPES[carpSel].bonus : 0;
 const helmStock = { rara: 0, epica: 0, leggendaria: 0 }; let helmSel = null;           // timoni posseduti e timone montato
 const craftCd = { rara: 0, epica: 0, leggendaria: 0 };                                  // fine del cooldown (ms) dopo un crafting fallito
 const CRAFT_CD_MS = 12 * 3600 * 1000;
@@ -13895,9 +13920,13 @@ const ACC_BASE = 0.95, BOSS_DODGE = 0.15;                                       
 const isBossNpc = n => !!(n && (n.boss || (n.t && n.t.mboss)));
 const missChance = n => (1 - ACC_BASE) + (isBossNpc(n) ? BOSS_DODGE : 0);              // NPC 5%, boss 20% di mancare il colpo
 const helmDodge = () => helmSel ? HELM_TYPES[helmSel].dodge : 0;                       // schivata sui colpi ricevuti (PvE e PvP)
-const matStock = { sigillo: 0, potenza: 0, timone: 0, timone2: 0, timone3: 0, ancora: 0 }, figStock = { rara: 0, epica: 0, leggendaria: 0 };
+/* ---------- UOVA DI PET: cadono da navi, mostri e boss (Mappe 1-3: 20% · 4-6: 30% · 7-10: 40%) e servono all'Incubatrice per creare il PET ---------- */
+const PET_EGG = { name: 'Uovo di Pet', col: '#7fd4ff', img: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128"><defs><radialGradient id="b" cx=".5" cy=".45" r=".75"><stop offset="0" stop-color="#1d4468"/><stop offset="1" stop-color="#050c1a"/></radialGradient><linearGradient id="e" x1=".25" y1="0" x2=".8" y2="1"><stop offset="0" stop-color="#f2fdff"/><stop offset=".38" stop-color="#9fe0f6"/><stop offset=".75" stop-color="#3c8fcc"/><stop offset="1" stop-color="#1b4f8c"/></linearGradient><radialGradient id="g" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#7fd4ff" stop-opacity=".75"/><stop offset="1" stop-color="#7fd4ff" stop-opacity="0"/></radialGradient></defs><rect width="128" height="128" rx="14" fill="url(#b)"/><circle cx="64" cy="70" r="52" fill="url(#g)"/><path d="M64 14C86 14 102 52 102 78C102 102 86 116 64 116C42 116 26 102 26 78C26 52 42 14 64 14Z" fill="url(#e)" stroke="#0a2a4c" stroke-width="3" stroke-linejoin="round"/><g fill="#2b78b6" opacity=".55"><ellipse cx="46" cy="84" rx="6" ry="4" transform="rotate(-20 46 84)"/><ellipse cx="80" cy="66" rx="5" ry="3.4"/><ellipse cx="70" cy="98" rx="7" ry="4.4" transform="rotate(15 70 98)"/><ellipse cx="52" cy="58" rx="3.6" ry="2.6"/><ellipse cx="86" cy="90" rx="3.4" ry="2.4"/></g><path d="M58 22L63 38L56 50L64 62L58 76M64 62L74 70M56 50L46 54" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity=".85"/><ellipse cx="50" cy="44" rx="7" ry="15" transform="rotate(18 50 44)" fill="#fff" opacity=".55"/><path d="M92 22l3 7 7 3-7 3-3 7-3-7-7-3 7-3z" fill="#e6fbff"/><path d="M24 62l2 4.5 4.5 2-4.5 2-2 4.5-2-4.5-4.5-2 4.5-2z" fill="#bff0ff"/></svg>`) };
+const petEggRate = map => map <= 2 ? 0.2 : map <= 5 ? 0.3 : 0.4;            // curMap parte da 0: Mappe 1-3 = 0-2, 4-6 = 3-5, 7-10 = 6-9
+const PET_COST = { eggs: 300, pearls: 25000, gold: 70000 };                  // costo per creare il PET nell'Incubatrice
+const matStock = { sigillo: 0, potenza: 0, timone: 0, timone2: 0, timone3: 0, ancora: 0, uovo: 0 }, figStock = { rara: 0, epica: 0, leggendaria: 0 };
 const figUp = { rara: 0, epica: 0, leggendaria: 0 };                          // livello di potenziamento (0-5)
-const MAT_TYPES = { sigillo: SIGILLO_TYPE, potenza: POT_TYPE, timone: PIECE_HELM, timone2: PIECE_HELM2, timone3: PIECE_HELM3, ancora: PIECE_ANCHOR };
+const MAT_TYPES = { sigillo: SIGILLO_TYPE, potenza: POT_TYPE, timone: PIECE_HELM, timone2: PIECE_HELM2, timone3: PIECE_HELM3, ancora: PIECE_ANCHOR, uovo: PET_EGG };
 const figStats = (k, lv = figUp[k]) => ({ hp: FIG_TYPES[k].hp + UPG_HP * lv, crit: FIG_TYPES[k].crit + UPG_CRIT * lv });
 const figName = k => FIG_TYPES[k].name + (figUp[k] ? ' +' + figUp[k] : '');
 const upBadge = k => figUp[k] ? '<em class="upB">+' + figUp[k] + '</em>' : '';     // il simbolo +N sull'icona
@@ -15639,7 +15668,7 @@ function updateNpcs(dt) {
     }
     if (n.dead) { if (!(NW.on && !NW.host)) { n.respawn -= dt; if (n.respawn <= 0) respawnNpc(n); } continue; }
     if (n.aggro && !isDead && (n.boss || n.hitMe || n.t.mboss) && Math.hypot(state.x - n.x, (state.z - n.z) * SIN_E) <= FIRE_RANGE) {   // ti sta attaccando: alimenta il riquadro "chi ti attacca"
-      const nowA = performance.now(); if (!ATK_NPC || ATK_NPC.n === n || ATK_NPC.n.dead || nowA - ATK_NPC.t > 800) ATK_NPC = { n, t: nowA };
+      atkSeen(n, { n });
     }
     if (n.t.mboss) { npcSkill(n, dt); bossMagic(n, dt); continue; }                         // boss mostro: fermo, attacca con la magia
     if (n.still) { npcSkill(n, dt); continue; }                            // mostro marino: fermo, ma lancia la skill con debuff
@@ -15954,7 +15983,9 @@ function microBlast(x, y, z, col) {
 }
 /* stato del combattimento e della riparazione */
 let attacking = false, approachT = 0, repairing = false;
-let REPAIR_RATE = PLAYER_HP_MAX / 12, REPAIR_GOLD = 3500 / PLAYER_HP_MAX;   // punti vita al secondo, oro per punto vita
+const REPAIR_SECS = 30, REPAIR_LOCK = 5000;   // riparazione completa in 30 s (prima 12) · blocco dopo un colpo, in ms
+let repairLockUntil = 0;
+let REPAIR_RATE = PLAYER_HP_MAX / REPAIR_SECS, REPAIR_GOLD = 3500 / PLAYER_HP_MAX;   // punti vita al secondo, oro per punto vita
 /* ---------- tenendo premuto su un oggetto si vedono le caratteristiche ---------- */
 const tipStyle = document.createElement('style');
 tipStyle.textContent = `#tip{position:fixed;z-index:80;display:none;pointer-events:none;width:max-content;max-width:210px;padding:7px 10px;border:2px solid #b9923f;border-radius:7px;background:linear-gradient(#3c2b17,#1b1209);box-shadow:0 6px 20px #000;font:12px/1.5 Tahoma,Verdana,sans-serif;color:#f2e8cf;transform:translateX(-50%);text-align:left}#tip b{display:block;color:#ffe3a0;font-size:13px}`;
@@ -15989,10 +16020,12 @@ const ballStock = { fire: 10000, spark: 10000 }; let ballSel = null;
 const BALL_INF = 999999, ballTxt = n => n > BALL_INF ? '∞' : fmtNum(n);   // oltre 999.999 palle: scorta infinita (si vede ∞ e non si consumano)
 const fS = v => String(v).replace('.', ',');
 function tipHtml(kind, k) {
+  if (kind === 'c') { const T = CARP_TYPES[k]; return `<b>${T.name}</b>Membro dell'equipaggio<br>Riparazione della nave: +${Math.round(T.bonus * 100)}% di velocità<br>Si monta nello slot CARPENTIERE`; }
   if (kind === 'f') { const S = figStats(k); return `<b>${figName(k)}</b>Polena della nave<br>Vita: +${fmtNum(S.hp)} HP<br>Danno critico: +${pctTxt(S.crit)}<br>Potenziamento: +${figUp[k]} / +${UPG_MAX}<br>Cade dai boss mostro`; }
   if (kind === 't') { const T = HELM_TYPES[k]; return `<b>${T.name}</b>Timone della nave<br>Schivata dei colpi ricevuti: +${pctTxt(T.dodge)}<br>Vale in PvE e in PvP<br>Si crea nel Crafting`; }
   if (kind === 'm' && /^timone[23]$/.test(k)) return `<b>${MAT_TYPES[k].name}</b>Cade ${MAT_TYPES[k].from} (${pctTxt(PIECE_DROP)} di possibilità, boss esclusi).<br>Serve per il Crafting dei timoni.`;
   if (kind === 'm' && k === 'timone') return `<b>${MAT_TYPES[k].name}</b>Cade dalle navi nemiche delle Mappe 2-4 (${pctTxt(PIECE_DROP)} di possibilità, boss esclusi).<br>Serve per il Crafting dei timoni.`;
+  if (kind === 'm' && k === 'uovo') return `<b>${PET_EGG.name}</b>Cade da navi, mostri e boss (Mappe 1-3: 20% · Mappe 4-6: 30% · Mappe 7-10: 40%).<br>Ne servono ${fmtNum(PET_COST.eggs)} per creare il PET nell'Incubatrice.`;
   if (kind === 'd') { const T = DEF_TYPES[k]; return `<b>${T.name}</b>${T.desc}`; }
   if (kind === 'm' && k === 'potenza') return `<b>${POT_TYPE.name}</b>Materiale per potenziare la polena (tasto Potenzia).<br>Ne servono ${UPG_SEALS} per ogni livello.<br>Cade dai boss (${pctTxt(POT_DROP)} di possibilità)`;
   if (kind === 'm' && MAT_TYPES[k].from) return `<b>${MAT_TYPES[k].name}</b>Cade ${MAT_TYPES[k].from} (${pctTxt(PIECE_DROP)} di possibilità, boss esclusi).<br>A cosa servirà: presto disponibile.`;
@@ -16339,11 +16372,11 @@ const cannonRoom = () => Math.max(0, eliteCannonMax() - mountedTotal());
 const MAG_EQ = [
   ['cannon', 'CANNONI FUSI', 267, 108, () => MAG_ART.cannon], ['cannon1', 'CANNONI FUSI', 196, 108, () => MAG_ART.cannon], ['cannon2', 'CANNONI FUSI', 338, 108, () => MAG_ART.cannon], ['harpoon', 'ARPIONI', 122, 159, () => HARPOON_TYPES.bronze.img],
   ['sail', 'VELE RINFORZATE', 425, 159, () => MAG_ART.sail], ['sail2', 'VELE RINFORZATE', 425, 94, () => MAG_ART.sail], ['hull', 'PLACCATURA<br>SCAFO', 123, 277, () => MAG_ART.hull],
-  ['ammo', 'MUNIZIONI<br>ESPLOSIVE', 425, 277, () => MAG_ART.boom], ['head', 'POLENA DRAGO', 267, 314, () => MAG_ART.head], ['helm', 'TIMONE', 131, 246, () => HELM_TYPES.rara.img],
+  ['ammo', 'MUNIZIONI<br>ESPLOSIVE', 425, 277, () => MAG_ART.boom], ['head', 'POLENA DRAGO', 267, 314, () => MAG_ART.head], ['helm', 'TIMONE', 131, 246, () => HELM_TYPES.rara.img], ['pet', 'PET', 354, 246, () => PET_EGG.img], ['carp', 'CARPENTIERE', 100, 139, () => CARP_TYPES.mastro.img],
 ];
 const MAG_COLS = [87.5, 158.5, 229.5, 300, 370.5, 441], MAG_ROWS = [418, 489.5, 561.5];
-const magInfo = (kind, k) => kind === 'n' ? CANNON_TYPES[k] : kind === 'b' ? BALL_TYPES[k] : kind === 'h' ? HARPOON_TYPES[k] : kind === 's' ? SAIL_TYPES[k] : kind === 'f' ? FIG_TYPES[k] : kind === 't' ? HELM_TYPES[k] : kind === 'm' ? MAT_TYPES[k] : KEY_TYPE;
-const magStock = kind => kind === 'n' ? cannonStock : kind === 'b' ? ballStock : kind === 'h' ? harpoonStock : kind === 's' ? sailStock : kind === 'f' ? figStock : kind === 't' ? helmStock : kind === 'm' ? matStock : keyStock;
+const magInfo = (kind, k) => kind === 'n' ? CANNON_TYPES[k] : kind === 'b' ? BALL_TYPES[k] : kind === 'h' ? HARPOON_TYPES[k] : kind === 's' ? SAIL_TYPES[k] : kind === 'f' ? FIG_TYPES[k] : kind === 't' ? HELM_TYPES[k] : kind === 'c' ? CARP_TYPES[k] : kind === 'm' ? MAT_TYPES[k] : KEY_TYPE;
+const magStock = kind => kind === 'n' ? cannonStock : kind === 'b' ? ballStock : kind === 'h' ? harpoonStock : kind === 's' ? sailStock : kind === 'f' ? figStock : kind === 't' ? helmStock : kind === 'c' ? carpStock : kind === 'm' ? matStock : keyStock;
 let magPage = 0, magPop = null, magSig = '', magMsgTimer = 0;
 function magItems() {                                     // tutto ciò che è in stiva (quello equipaggiato sta negli slot in alto)
   clampMounted();
@@ -16354,16 +16387,18 @@ function magItems() {                                     // tutto ciò che è i
   for (const k in SAIL_TYPES) add('s', k, sailStock[k] - sailMounted[k]);
   for (const k in FIG_TYPES) add('f', k, figStock[k] - (figSel === k ? 1 : 0));
   for (const k of HELM_ORDER) add('t', k, helmStock[k] - (helmSel === k ? 1 : 0));
+  for (const k in CARP_TYPES) add('c', k, carpStock[k] - (carpSel === k ? 1 : 0));
   add('m', 'sigillo', matStock.sigillo);
   add('m', 'potenza', matStock.potenza);
   add('m', 'timone', matStock.timone);
   add('m', 'timone2', matStock.timone2);
   add('m', 'timone3', matStock.timone3);
   add('m', 'ancora', matStock.ancora);
+  add('m', 'uovo', matStock.uovo);
   add('k', 'chest', keyStock.chest);
   return list;
 }
-const magSignature = () => JSON.stringify([sailStock, sailMounted, cannonStock, cannonMounted, ballStock, ballSel, harpoonStock, harpoonSel, keyStock, figStock, figSel, figUp, matStock, helmStock, helmSel]);
+const magSignature = () => JSON.stringify([sailStock, sailMounted, cannonStock, cannonMounted, ballStock, ballSel, harpoonStock, harpoonSel, keyStock, figStock, figSel, figUp, matStock, helmStock, helmSel, carpStock, carpSel, PET.own, PET.on]);
 function magMsg(t) {
   const el = $('#wbody .mgMsg'); if (!el) return;
   el.textContent = t; el.classList.add('on'); clearTimeout(magMsgTimer); magMsgTimer = setTimeout(() => el.classList.remove('on'), 2400);
@@ -16385,6 +16420,8 @@ function magRender() {
     } else if (id === 'ammo' && ballSel) { img = BALL_TYPES[ballSel].img; n = ballTxt(ballStock[ballSel]); }
     else if (id === 'head' && figSel) img = FIG_TYPES[figSel].img;
     else if (id === 'helm' && helmSel) img = HELM_TYPES[helmSel].img;
+    else if (id === 'carp' && carpSel) img = CARP_TYPES[carpSel].img;
+    else if (id === 'pet' && PET.own) img = PET_DRAGON;
     else if (id === 'harpoon' && harpoonSel) { img = HARPOON_TYPES[harpoonSel].img; n = fmtNum(harpoonStock[harpoonSel]); }
     el.classList.toggle('empty', !img);
     el.querySelector('.mgIn').innerHTML = magImg(img || ghost()) + (n !== '' ? '<s>' + n + '</s>' : '') + (id === 'head' && figSel ? upBadge(figSel) : '');
@@ -16453,6 +16490,7 @@ function magApply(p, T) {
     sailMounted[p.k] = rm ? 0 : 1;
   }
   else if (p.kind === 't') { helmSel = rm ? null : p.k; saveGame(true); }
+  else if (p.kind === 'c') { carpSel = rm ? null : p.k; saveGame(true); }
   else if (p.kind === 'f') { figSel = rm ? null : p.k; saveLoot(); applyLevelBonus(); }
   else { harpoonSel = rm ? null : p.k; if (rm && selNpc && selNpc.still) attacking = false; }
   clampMounted(); refreshBalls(); refreshHarpoons();
@@ -16467,8 +16505,10 @@ function magSlotClick(id, name) {
   else if (id === 'harpoon' && harpoonSel) magPop = { mode: 'rm', kind: 'h', k: harpoonSel, q: 1 };
   else if (id === 'helm' && helmSel) magPop = { mode: 'rm', kind: 't', k: helmSel, q: 1 };
   else if (id === 'head' && figSel) magPop = { mode: 'rm', kind: 'f', k: figSel, q: 1 };
+  else if (id === 'carp' && carpSel) magPop = { mode: 'rm', kind: 'c', k: carpSel, q: 1 };
+  else if (id === 'pet') { if (PET.own) petWin(); else magMsg("Slot vuoto: crea il PET nell'Incubatrice"); return; }
   else {
-    const hint = { cannon: 'tocca un cannone nella stiva', cannon1: 'tocca un cannone nella stiva', cannon2: 'tocca un cannone nella stiva', ammo: 'tocca una palla di fuoco o scintillante nella stiva', harpoon: 'tocca un arpione nella stiva', head: 'tocca una polena nella stiva', helm: 'tocca un timone nella stiva (si crea nel Crafting)', sail: 'tocca una vela nella stiva', sail2: 'tocca una vela nella stiva' }[id];
+    const hint = { cannon: 'tocca un cannone nella stiva', cannon1: 'tocca un cannone nella stiva', cannon2: 'tocca un cannone nella stiva', ammo: 'tocca una palla di fuoco o scintillante nella stiva', harpoon: 'tocca un arpione nella stiva', head: 'tocca una polena nella stiva', helm: 'tocca un timone nella stiva (si crea nel Crafting)', sail: 'tocca una vela nella stiva', sail2: 'tocca una vela nella stiva', carp: 'assumi il carpentiere al Negozio, poi toccalo nella stiva' }[id];
     return magMsg(hint ? 'Slot vuoto: ' + hint : name.replace('<br>', ' ') + ': ancora nessun oggetto disponibile');
   }
   magRenderPop();
@@ -16539,7 +16579,7 @@ function magFit() {
 window.addEventListener('resize', magFit);
 function openInventory(back) {                            // back = funzione per tornare al menu di partenza (pulsante Indietro)
   const hit = (act, label, x, y, w, h) => `<button class="mgHit" data-act="${act}" aria-label="${label}" style="${magBox(x, y, w, h)}"></button>`;
-  const POS = { cannon: [500, 92], cannon1: [565, 92], cannon2: [630, 92], harpoon: [212, 139], hull: [323, 139], sail: [805, 139], ammo: [916, 139], head: [1026, 139], sail2: [771, 246], helm: [131, 246] };
+  const POS = { cannon: [500, 92], cannon1: [565, 92], cannon2: [630, 92], harpoon: [212, 139], hull: [323, 139], sail: [805, 139], ammo: [916, 139], head: [1026, 139], sail2: [771, 246], helm: [131, 246], pet: [354, 246], carp: [99, 139] };
   const slots = MAG_EQ.map(([id, name]) => { const [x, y] = POS[id];
     return `<button class="mgEq" data-eq="${id}" aria-label="${name.replace('<br>', ' ')}" style="${magBox(x, y, 54, 54)};background-image:url(${MAG_ART.slot})"><span class="mgIn"></span></button>
     ${/^(cannon[12]|sail2|helm)$/.test(id) ? '' : `<div class="mgName" data-for="${id}" style="left:${id === 'cannon' ? 532 : x - 33}px;top:${y + 55}px">${name}</div>`}`; }).join('') + '<div class="mgName" style="left:738px;top:301px">VELE AUSILIARIE</div>';
@@ -16549,7 +16589,7 @@ function openInventory(back) {                            // back = funzione per
     <div class="mgShip" data-lp="1" style="${magBox(445, 152, 270, 152)}"></div>${slots}${soon}<div class="mgGrid"></div><div class="mgCap"></div>
     ${hit('info', 'Informazioni', 36, 18, 36, 36)}${hit('close', 'Chiudi', 1122 - 32, 15, 38, 38)}
     ${hit('prev', 'Pagina precedente', 42, 455, 30, 40)}${hit('next', 'Pagina successiva', 1110, 455, 30, 40)}
-    <button class="mgHit mgCraft" data-act="craft" aria-label="Crafting" style="${magBox(222, 650, 144, 36)}">CRAFTING</button>${hit('up', 'Potenzia', 380, 650, 144, 36)}${hit('sell', 'Vendi', 538, 650, 144, 36)}${hit('back', 'Indietro', 698, 650, 144, 36)}
+    <button class="mgHit mgCraft" data-act="craft" aria-label="Crafting" style="${magBox(222, 650, 144, 36)}">CRAFTING</button><button class="mgHit mgCraft" data-act="inc" aria-label="Incubatrice" style="${magBox(856, 650, 170, 36)}">INCUBATRICE</button>${hit('up', 'Potenzia', 380, 650, 144, 36)}${hit('sell', 'Vendi', 538, 650, 144, 36)}${hit('back', 'Indietro', 698, 650, 144, 36)}
     <div class="mgMsg" role="status"></div><div class="mgPop"></div></div></div>`, 'mag');
   $$('#wbody .mgEq').forEach(b => {
     const [id, name] = MAG_EQ.find(e => e[0] === b.dataset.eq);
@@ -16564,6 +16604,7 @@ function openInventory(back) {                            // back = funzione per
     else if (a === 'soon') magMsg('Slot equipaggiamento in arrivo');
     else if (a === 'up') openUpgrade(back);
     else if (a === 'craft') openCrafting(back);
+    else if (a === 'inc') openIncubator(back);
     else magMsg('Vendi: arriva in uno dei prossimi step');
   }));
   $('#wbody .mgPop').addEventListener('click', e => { if (e.target.classList.contains('mgPop')) { magPop = null; magRenderPop(); } });
@@ -16629,10 +16670,10 @@ function openUpgrade(back) {                              // back = quello del M
   }, 500);
 }
 /* ---------- MENU CRAFTING: si creano i timoni (menu separato da Potenzia, si passa dall'uno all'altro con la tendina) ---------- */
-const upNav = cur => '<button class="upBack">‹ Magazzino</button><select class="upSel" aria-label="Menu"><option value="up"' + (cur === 'up' ? ' selected' : '') + '>Potenzia</option><option value="craft"' + (cur === 'craft' ? ' selected' : '') + '>Crafting</option></select>';
+const upNav = cur => '<button class="upBack">‹ Magazzino</button><select class="upSel" aria-label="Menu"><option value="up"' + (cur === 'up' ? ' selected' : '') + '>Potenzia</option><option value="craft"' + (cur === 'craft' ? ' selected' : '') + '>Crafting</option><option value="inc"' + (cur === 'inc' ? ' selected' : '') + '>Incubatrice</option></select>';
 function upNavWire(root, back, cur) {
   const sel = root.querySelector('.upSel'); if (!sel) return;
-  sel.addEventListener('change', () => { if (sel.value === cur) return; if (sel.value === 'craft') openCrafting(back); else openUpgrade(back); });
+  sel.addEventListener('change', () => { if (sel.value === cur) return; if (sel.value === 'craft') openCrafting(back); else if (sel.value === 'inc') openIncubator(back); else openUpgrade(back); });
 }
 const craftLeft = k => Math.max(0, (craftCd[k] || 0) - Date.now());
 const fmtLeft = ms => { const m = Math.max(1, Math.ceil(ms / 60000)), h = Math.floor(m / 60); return h ? h + 'h ' + String(m % 60).padStart(2, '0') + 'm' : m + ' min'; };
@@ -16701,6 +16742,70 @@ function openCrafting(back) {
     if (!root.isConnected || !$('#veil').classList.contains('on')) return clearInterval(tick);
     if (JSON.stringify([gold, pearls, matStock, helmStock, helmSel, HELM_ORDER.map(k => Math.ceil(craftLeft(k) / 60000))]) !== sig) render();
   }, 1000);
+}
+/* ---------- INCUBATRICE: si crea il PET (Drago dei Ghiacci) con uova di pet, perle e oro; stessa interfaccia di Potenzia e Crafting ---------- */
+function petCreateMissing() {
+  const miss = [];
+  if (matStock.uovo < PET_COST.eggs) miss.push(fmtNum(PET_COST.eggs - matStock.uovo) + ' uova di pet');
+  if (pearls < PET_COST.pearls) miss.push(fmtNum(PET_COST.pearls - pearls) + ' perle');
+  if (gold < PET_COST.gold) miss.push(fmtNum(PET_COST.gold - gold) + ' oro');
+  return miss;
+}
+function petCreate() {
+  if (!ME || PET.own || petCreateMissing().length) return false;
+  matStock.uovo -= PET_COST.eggs; pearls -= PET_COST.pearls; gold -= PET_COST.gold;
+  PET.own = true; PET.xp = 0; PET.sh = 0; PET.sa = 0; PET.on = false; PET.hp = 1e9; PET.until = 0; PET.s = 0;
+  refreshHud(); saveGame(true);
+  return true;
+}
+function openIncubator(back) {
+  openWin('Incubatrice', '<div class="upWrap"><div class="upTop">' + upNav('inc') + '<div class="upRes0"></div></div><div class="upList"></div><p class="upMsg" role="status">Servono ' + fmtNum(PET_COST.eggs) + ' uova di pet · cadono da navi, mostri e boss (Mappe 1-3: 20% · Mappe 4-6: 30% · Mappe 7-10: 40%)</p></div>', 'upg');
+  const root = $('#wbody .upWrap'); let sig = '', lock = 0; upNavWire(root, back, 'inc');
+  const ic = n => '<i data-ic="' + n + '"></i>', egg = '<img src="' + PET_EGG.img + '" alt="' + PET_EGG.name + '">';
+  const res = (icon, v, label) => '<span class="upRes" title="' + label + '">' + icon + '<b>' + fmtNum(v) + '</b></span>';
+  const cost = (icon, label, have, need) => '<div class="upCost ' + (have >= need ? 'ok' : 'no') + '">' + icon + '<span>' + label + '</span><b>' + (have >= need ? '✔ ' : fmtNum(have) + ' / ') + fmtNum(need) + '</b><u style="width:' + Math.min(100, have / need * 100) + '%"></u></div>';
+  const snap = () => JSON.stringify([gold, pearls, matStock.uovo, PET.own, PET.own ? petLv().l : 0]);
+  const render = () => {
+    sig = snap();
+    root.querySelector('.upRes0').innerHTML = res(ic('coin'), gold, 'Oro') + res(ic('pearl'), pearls, 'Perle') + res(egg, matStock.uovo, PET_EGG.name);
+    const own = PET.own, miss = petCreateMissing(), line = (a, b) => '<tr><td>' + a + '</td><td>' + b + '</td></tr>';
+    const stats = '<table class="upStats">' + line('Danni cannoni (passivo)', '+5%') + line('HP nave (passivo)', '+1.500') + line('Possibilità di successo', '100%') + '</table>';
+    const costs = own ? '' : '<div class="upCosts">' + cost(egg, PET_EGG.name, matStock.uovo, PET_COST.eggs) + cost(ic('coin'), 'Oro', gold, PET_COST.gold) + cost(ic('pearl'), 'Perle', pearls, PET_COST.pearls) + '</div>';
+    const btn = own ? '<button class="upGo off" data-k="pet">PET GIÀ CREATO</button>' : '<button class="upGo' + (miss.length ? ' off' : '') + '" data-k="pet">CREA PET</button>';
+    root.querySelector('.upList').innerHTML = '<div class="upCard crf" data-k="pet" style="--c:#7fd4ff"><div class="upHead"><div class="upIco"><img src="' + PET_DRAGON + '" alt=""></div><div><h4>Drago dei Ghiacci</h4>' +
+      (own ? '<small class="eq">Creato · Lv. ' + petLv().l + ' · slot PET del Magazzino</small>' : '<small>Non posseduto</small>') + '</div></div>' + stats + costs + '<div class="crfFail">Successo garantito</div>' + btn + '</div>';
+    root.querySelectorAll('[data-ic]').forEach(el => drawIcon(el, el.dataset.ic));
+  };
+  root.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return; b.blur();
+    if (b.classList.contains('upBack')) return openInventory(back);
+    if (b.dataset.k !== 'pet' || performance.now() < lock) return;
+    const msg = root.querySelector('.upMsg');
+    if (PET.own) { msg.className = 'upMsg bad'; msg.textContent = 'Hai già creato il Drago dei Ghiacci'; return; }
+    const miss = petCreateMissing();
+    if (miss.length) { msg.className = 'upMsg bad'; msg.textContent = 'Ti mancano: ' + miss.join(', '); return; }
+    if (!petCreate()) return;
+    lock = performance.now() + 700;
+    msg.className = 'upMsg good'; msg.textContent = '✔ Drago dei Ghiacci creato! Lo trovi nello slot PET del Magazzino.'; toast('Creato: Drago dei Ghiacci');
+    render();
+    const cEl = root.querySelector('.upCard[data-k="pet"]'); if (cEl) cEl.classList.add('crfWin');
+  });
+  render();
+  const tick = setInterval(() => {
+    if (!root.isConnected || !$('#veil').classList.contains('on')) return clearInterval(tick);
+    if (snap() !== sig) render();
+  }, 1000);
+}
+{
+  const st = document.createElement('style');
+  st.textContent = `#hud .magArt .mgEq[data-eq="pet"] img{object-fit:contain}
+body:not(.phone) #vs,body:not(.phone) #bp{display:none}
+body:not(.phone) #deck{width:367px;margin-left:-182px}
+body:not(.phone) #hp{left:10px;top:9px;width:153px;height:13px}
+body:not(.phone) #ep{left:204px;top:9px;width:155px;height:13px}
+body:not(.phone) #hud #helm{left:167px}
+body:not(.phone) #hp span,body:not(.phone) #ep span{font-size:9.4px;line-height:11px}`;
+  document.head.appendChild(st);
 }
 {
   const st = document.createElement('style');
@@ -17084,7 +17189,8 @@ function cdrBadge() {
   const b = $('#cdrBadge'); if (!b) return;
   b.textContent = mojo > 999 ? '999+' : mojo; b.style.display = mojo > 0 ? 'block' : 'none';
 }
-function cdrCount() { const n = $('#cdrN'); if (n) n.textContent = fmtNum(mojo); const g = $('#cdrGo'); if (g) g.classList.toggle('off', mojo <= 0); }
+function cdrCount() { const n = $('#cdrN'); if (n) n.textContent = fmtNum(mojo); const g = $('#cdrGo'); if (g) g.classList.toggle('off', mojo < cdrN()); }
+function cdrN() { const c = $('#cdrX10'); return c && c.checked ? 10 : 1; }   // quanti MOJO per tiro
 const cdrHist = [];
 let cdrEl = null, cdrBusy = false, cdrMsgT = 0;
 function cdrIcon(p) {
@@ -17099,7 +17205,7 @@ function cdrList(fresh) {
   box.innerHTML = '';
   if (!cdrHist.length) { const e = document.createElement('div'); e.className = 'cdrRow hint'; e.textContent = 'Spendi un MOJO per tirare nel calderone…'; box.appendChild(e); return; }
   cdrHist.forEach((h, k) => {
-    const r = document.createElement('div'); r.className = 'cdrRow' + (h.p.red ? ' red' : '') + (fresh && k === 0 ? ' new' : '');
+    const r = document.createElement('div'); r.className = 'cdrRow' + (h.p.red ? ' red' : '') + (k < fresh ? ' new' : '');
     r.appendChild(cdrIcon(h.p)); const t = document.createElement('span'); t.textContent = h.text; r.appendChild(t); box.appendChild(r);
   });
   box.scrollTop = 0;
@@ -17107,18 +17213,19 @@ function cdrList(fresh) {
 function cdrSay(m) { const e = $('#cdrSay'); if (!e) return; e.textContent = m; e.classList.add('on'); clearTimeout(cdrMsgT); cdrMsgT = setTimeout(() => e.classList.remove('on'), 2600); }
 function cdrRoll() {
   if (cdrBusy) return;
-  if (mojo <= 0) { cdrSay('Non hai MOJO: li trovi (30%) nelle lucine e negli scrigni in mare'); return; }
-  cdrBusy = true; mojo--; cdrBadge(); cdrCount();
-  const res = cdrGive(cdrPick());                                           // il premio è già nel tuo magazzino: l'animazione serve solo a rivelarlo
+  const n = cdrN();
+  if (mojo < n) { cdrSay(mojo > 0 ? 'Per il tiro X10 servono 10 MOJO (ne hai ' + mojo + ')' : 'Non hai MOJO: li trovi (30%) nelle lucine e negli scrigni in mare'); return; }
+  cdrBusy = true; mojo -= n; cdrBadge(); cdrCount();
+  const res = []; for (let k = 0; k < n; k++) res.push(cdrGive(cdrPick()));   // i premi sono già nel tuo magazzino: l'animazione serve solo a rivelarli
   const st = $('#cdrStage'); st.classList.add('boil');
   for (let k = 0; k < 14; k++) {
     const b = document.createElement('u'); b.style.cssText = `left:${560 + Math.random() * 160}px;--d:${(0.5 + Math.random() * 0.6).toFixed(2)}s;--x:${(Math.random() * 60 - 30) | 0}px;width:${6 + (Math.random() * 10 | 0)}px;height:${6 + (Math.random() * 10 | 0)}px;animation-delay:${(Math.random() * 0.45).toFixed(2)}s`;
     $('#cdrBub').appendChild(b); setTimeout(() => b.remove(), 1400);
   }
   setTimeout(() => {
-    cdrHist.unshift(res); if (cdrHist.length > 40) cdrHist.pop();
-    st.classList.remove('boil'); if (res.p.red) { st.classList.add('flashRed'); setTimeout(() => st.classList.remove('flashRed'), 900); }
-    cdrList(true); cdrBusy = false;
+    cdrHist.unshift(...res); if (cdrHist.length > 40) cdrHist.length = 40;
+    st.classList.remove('boil'); if (res.some(r => r.p.red)) { st.classList.add('flashRed'); setTimeout(() => st.classList.remove('flashRed'), 900); }
+    cdrList(n); cdrBusy = false;
   }, 950);
 }
 function cdrTable() {
@@ -17216,6 +17323,7 @@ function cdrBuild() {
     <img class="sk bl" src="${CDR_ASSETS.skb}" alt="" draggable="false"><img class="sk br" src="${CDR_ASSETS.skb}" alt="" draggable="false">
     <div class="cdrRope l"></div><div class="cdrRope r"></div>
     <button id="cdrGo" aria-label="Tira nel calderone">MOJO</button>
+    <label class="cdrX10"><input type="checkbox" id="cdrX10" aria-label="Tira 10 MOJO insieme"><span>X10</span></label>
     <button class="cdrHelp" aria-label="Ricompense possibili e percentuali">?</button>
     <button class="cdrX" aria-label="Chiudi">✕</button>
     <div id="cdrSay" role="status"></div><div id="cdrTable"></div></div></div>`;
@@ -17223,6 +17331,7 @@ function cdrBuild() {
   for (const ev of ['pointerdown', 'pointerup', 'mousedown', 'touchstart']) d.addEventListener(ev, e => e.stopPropagation());
   d.addEventListener('click', e => { if (e.target === d) closeCalderone(); });
   $('#cdrGo').addEventListener('click', e => { e.currentTarget.blur(); cdrRoll(); });
+  d.querySelector('#cdrX10').addEventListener('change', e => { e.currentTarget.blur(); cdrCount(); });
   d.querySelector('.cdrHelp').addEventListener('click', e => { e.currentTarget.blur(); cdrTable(); });
   d.querySelector('.cdrX').addEventListener('click', e => { e.currentTarget.blur(); closeCalderone(); });
   addEventListener('resize', cdrFit);
@@ -17231,7 +17340,7 @@ function cdrBuild() {
 }
 function openCalderone() {
   if (!cdrEl) cdrEl = cdrBuild();
-  $('#cdrTable').classList.remove('on'); cdrEl.classList.add('on'); cdrFit(); cdrCount(); cdrList(false);
+  $('#cdrTable').classList.remove('on'); cdrEl.classList.add('on'); cdrFit(); cdrCount(); cdrList(0);
 }
 function closeCalderone() { if (cdrEl) cdrEl.classList.remove('on'); }
 function seaSpot() {                                                       // punto d'acqua libero, lontano dalla nave
@@ -17328,16 +17437,17 @@ function openShop() {
     { kind: 'k', k: 'chest', T: KEY_TYPE, cur: 'pearl', st: keyStock },
     ...Object.keys(DEF_TYPES).map(k => ({ kind: 'd', k, T: DEF_TYPES[k], cur: 'pearl', st: defStock })),
     ...Object.keys(SAIL_TYPES).map(k => ({ kind: 's', k, T: SAIL_TYPES[k], cur: SAIL_TYPES[k].cur, st: sailStock })),
+    { kind: 'c', k: 'mastro', T: CARP_TYPES.mastro, cur: 'pearl', st: carpStock },
   ];
   const cart = '<span class="buyTxt">ACQUISTA</span>';
   const shortName = s => s.replace(/^(Cannone|Vele|Arpione|Palla|Chiave)\s+(di\s+|d'|dello\s+)?/i, '').replace(/^./, c => c.toUpperCase());
   const cardHtml = it => { const T = it.T; return `<div class="shopCard" data-kind="${it.kind}" data-k="${it.k}">
     <div class="shopSlot" data-lp="1"><img src="${T.img}" alt="" draggable="false" style="display:block;width:100%;height:100%;object-fit:cover;pointer-events:none"><s data-${it.kind}count="${it.k}">${it.kind === 'b' ? ballTxt(it.st[it.k]) : it.st[it.k]}</s></div>
     <b>${it.k === 'powder' ? 'Polvere' : shortName(T.name)}</b>
-    ${it.kind === 's' ? `<div class="qty" style="font-size:11px;color:#9fe0ff;text-shadow:0 1px 2px #000">+${T.knots} nodi</div>` : `<div class="qty"><button class="qm" aria-label="Meno">−</button><input type="text" inputmode="numeric" value="1" maxlength="7" aria-label="Quantità"><button class="qp" aria-label="Più">+</button></div>`}
+    ${it.kind === 's' || it.kind === 'c' ? `<div class="qty" style="font-size:11px;color:#9fe0ff;text-shadow:0 1px 2px #000">${it.kind === 'c' ? '+30% ripar.' : '+' + T.knots + ' nodi'}</div>` : `<div class="qty"><button class="qm" aria-label="Meno">−</button><input type="text" inputmode="numeric" value="1" maxlength="7" aria-label="Quantità"><button class="qp" aria-label="Più">+</button></div>`}
     <button class="buy" aria-label="Acquista">${cart}<span class="prc"><span class="tot">${ic(it.cur)}<span>${fmtNum(T.price)}</span></span>${T.frag ? `<span class="totF"><img src="${FRAG_IMG}" alt="Frammenti di BOSS"><span>${T.frag}</span></span>` : ''}</span></button></div>`; };
   openWin('Negozio', `<p class="shopGold"><span class="gem l"></span><span class="gem r"></span>${ic('coin')}<b id="shopGold">${fmtNum(gold)}</b>${ic('pearl')}<b id="shopPearl">${fmtNum(pearls)}</b><img class="fragIco" src="${FRAG_IMG}" alt="Frammenti di BOSS"><b id="shopFrag">${bossFrag}</b></p>
-    ${[[['h', 'Arpioni laterali'], ['d', 'Polveri e scudi (perle)'], ['b', 'Palle di cannone (perle)']], [['n', 'Cannoni (oro e perle)'], ['s', 'Vele (oro e perle)'], ['k', 'Chiave scrigno']]].map(row => `<div class="shopPair">${row.map(([kind, title]) => { const list = items.filter(i => i.kind === kind); if (kind === 'n' || kind === 's') list.sort((a, b) => (a.cur === 'pearl') - (b.cur === 'pearl')); return `<div style="grid-column:span ${list.length}"><p class="shopH">${title}</p><div class="shopGrid" style="grid-template-columns:repeat(${list.length},minmax(0,1fr))">${list.map(cardHtml).join('')}</div></div>`; }).join('')}</div>`).join('')}
+    ${[[['h', 'Arpioni laterali'], ['d', 'Polveri e scudi (perle)'], ['b', 'Palle di cannone (perle)']], [['n', 'Cannoni (oro e perle)'], ['s', 'Vele (oro e perle)'], ['k', 'Chiave scrigno'], ['c', 'Equipaggio']]].map(row => `<div class="shopPair">${row.map(([kind, title]) => { const list = items.filter(i => i.kind === kind); if (kind === 'n' || kind === 's') list.sort((a, b) => (a.cur === 'pearl') - (b.cur === 'pearl')); return `<div style="grid-column:span ${list.length}"><p class="shopH">${title}</p><div class="shopGrid" style="grid-template-columns:repeat(${list.length},minmax(0,1fr))">${list.map(cardHtml).join('')}</div></div>`; }).join('')}</div>`).join('')}
     <p class="shopFoot">Tieni premuto su un oggetto per vedere le caratteristiche.</p>`, 'shop');
   shopOrnaments(false, 0.75);
   $$('#wbody [data-ic]').forEach(el => drawIcon(el, el.dataset.ic));
@@ -17353,16 +17463,16 @@ function openShop() {
     card.querySelector('.qp').addEventListener('click', e => { e.currentTarget.blur(); inp.value = fq(Math.min(999999, qty() + 1)); upd(); }); }
     card.querySelector('.buy').addEventListener('click', e => {
       e.currentTarget.blur(); const q = Math.max(1, qty()), cost = q * T.price, usePearl = it.cur === 'pearl';
-      if (it.kind === 's' && it.st[it.k] >= 1) { toast('Possiedi già: ' + T.name); return; }
+      if ((it.kind === 's' || it.kind === 'c') && it.st[it.k] >= 1) { toast('Possiedi già: ' + T.name); return; }
       if ((usePearl ? pearls : gold) < cost) { toast(usePearl ? 'Perle insufficienti' : 'Oro insufficiente'); return; }
       const needF = (T.frag || 0) * q;
       if (needF > bossFrag) { toast('Frammenti di BOSS insufficienti: ' + bossFrag + ' / ' + needF); return; }
       if (usePearl) pearls -= cost; else gold -= cost;
       if (needF) { bossFrag -= needF; diamondOwned += q; if (ME) { ME.frag = bossFrag; ME.diamond = (ME.diamond || 0) + q; DB.set('sor_acc', ACC); } $('#shopFrag').textContent = bossFrag; }
-      it.st[it.k] += q; refreshHud(); refreshHarpoons(); refreshBalls(); refreshDef();
+      it.st[it.k] += q; refreshHud(); refreshHarpoons(); refreshBalls(); refreshDef(); if (it.kind === 'c') saveGame(true);
       const cnt = card.querySelector('.shopSlot s'); if (cnt) cnt.textContent = it.st[it.k];
       $('#shopGold').textContent = fmtNum(gold); $('#shopPearl').textContent = fmtNum(pearls);
-      toast(it.kind === 's' ? 'Acquistate: ' + T.name + ' (+' + T.knots + ' nodi): equipaggiale dal Magazzino' : 'Acquistati ' + q + ' × ' + T.name);
+      toast(it.kind === 'c' ? 'Carpentiere assunto: equipaggialo dal Magazzino' : it.kind === 's' ? 'Acquistate: ' + T.name + ' (+' + T.knots + ' nodi): equipaggiale dal Magazzino' : 'Acquistati ' + q + ' × ' + T.name);
     });
   });
 }
@@ -17395,6 +17505,7 @@ function updateCombat(dt) {
   if (slotBtns.cannon) slotBtns.cannon.classList.toggle('sel', attacking);
   updateRepair(dt); updateHarpoons(dt);
   if (FORT.sel != null && (selNpc || selPvp)) FORT.sel = null;
+  if (repairing) attacking = false;                                        // in riparazione i cannoni tacciono
   if (attacking && selPvp) pvpTick();
   else if (attacking && FORT.sel != null) fortAtk();
   else if (attacking) {
@@ -17537,12 +17648,13 @@ function npcAt(e) {
   }
   return best;
 }
+const TAP2 = PHONE_DEV || TABLET_DEV ? 'doppio tocco' : 'doppio clic';
 function selectNpc(n) {
   if (selNpc === n) return;
   pvpClear();
   if (selNpc) selNpc.sel = false;
   selNpc = n; n.sel = true; approachT = 0;
-  toast('Bersaglio: [Lv.' + n.t.lv + '] ' + n.t.name + ' — premi ' + (n.still ? 'Arpioni' : 'Cannone') + ' per attaccare');
+  toast('Bersaglio: [Lv.' + n.t.lv + '] ' + n.t.name + ' — ' + TAP2 + ' o premi ' + (n.still ? 'Arpioni' : 'Cannone') + ' per attaccare');
 }
 function clearSel(notify) {
   attacking = false; pvpClear(); FORT.sel = null;
@@ -17560,6 +17672,7 @@ function mbossBlock() {
 }
 /* attacco del giocatore */
 function playerFire() {
+  if (repairing) { toast('Stai riparando: non puoi sparare'); return; }
   const n = selNpc;
   if (!n && selPvp) { pvpFire(); return; }
   if (!n && fortFire()) return;
@@ -17646,6 +17759,7 @@ function applyKill(n, share) {                                             // in
   const lootItems = [];
   const pk = n.still ? 'ancora' : pieceKeyForMap(curMap);
   if (pk && !n.boss && ME && Math.random() < PIECE_DROP * (designOn() ? 1.005 : 1)) { const k = pk; matStock[k]++; msg += '   +1 ' + MAT_TYPES[k].name; miniLoot({ img: MAT_TYPES[k].img }, '+1 ' + MAT_TYPES[k].name, matStock[k] - 1, matStock[k]); }
+  if (ME && Math.random() < petEggRate(curMap)) { matStock.uovo++; msg += '   +1 ' + PET_EGG.name; miniLoot({ img: PET_EGG.img }, '+1 ' + PET_EGG.name, matStock.uovo - 1, matStock.uovo); }   // uovo di pet: navi, mostri e boss
   if (n.t.mboss) { const got = mbossLoot(n); if (got.length) { msg += '   ' + got.map(g => '+' + g.name).join('  '); lootItems.push(...got); } }
   if (n.boss && ME && Math.random() < POT_DROP * (designOn() ? 1.005 : 1)) { matStock.potenza++; msg += '   +1 ' + POT_TYPE.name; lootItems.push({ name: POT_TYPE.name, img: POT_TYPE.img, col: POT_TYPE.col, chance: POT_DROP }); saveGame(true); }
   if (n.boss && ME) ME.fragMiss = (ME.fragMiss | 0) + 1;                   // boss senza Frammento: al 70° è garantito
@@ -17700,7 +17814,7 @@ function damagePlayer(a, by) {
   if (guard) a = Math.round(a * (1 - DEF_TYPES.shield.bonus));
   floatHit(state, '-' + fmtNum(a), 'in', 16 * shipK(), 20 * shipK(), guard ? 'shield' : null);
   pHp = Math.max(0, pHp - a); refreshHud();
-  if (repairing && pHp > 0) { stopRepair(false); toast('Sotto attacco: riparazione interrotta!'); }
+  if (repairing && pHp > 0 && a > 0) { stopRepair(false); repairLock(); toast('Colpito! Riparazione bloccata per 5 secondi'); }
   if (pHp <= 0) {
     isDead = true; clearSel(false); stopRepair(false); state.v = 0; state.path = [];
     try { shipExplode(state.x, state.z, shipK(), false); } catch (e) {}   // la tua nave SCOPPIA
@@ -17711,7 +17825,7 @@ function damagePlayer(a, by) {
     if (by) o.querySelector('b').textContent += ' (affondato da ' + by + ')';
     const t = o.querySelector('span'), b = o.querySelector('button'); let left = 5; t.textContent = 'Respawn tra 5 s';
     const iv = setInterval(() => { t.textContent = --left > 0 ? 'Respawn tra ' + left + ' s' : 'Premi OK per tornare in mare'; if (left <= 0) { clearInterval(iv); b.disabled = false; } }, 1000);
-    b.onclick = () => { o.remove(); isDead = false; clearSel(false); pHp = Math.min(5000, PLAYER_HP_MAX); state.x = 3; state.z = 3.5; state.v = 0; state.path = []; fx.unmark(); cam.follow = true; refreshHud(); };
+    b.onclick = () => { o.remove(); repairLockUntil = 0; isDead = false; clearSel(false); pHp = Math.min(5000, PLAYER_HP_MAX); state.x = 3; state.z = 3.5; state.v = 0; state.path = []; fx.unmark(); cam.follow = true; refreshHud(); };
   }
   return a;   // danno incassato (dopo lo scudo)
 }
@@ -17796,6 +17910,7 @@ function flameTexture() {                                   // fiammella morbida
    · sotto il 40% anche gli alberi cedono: si piegano nel fuoco e alcuni (a caso) si spezzano e crollano di lato (wearMasts)
    Le vele si riconoscono da mesh.userData.sail (o dagli uniform uSail / uHalf / uKind): una nave nuova deve marcarle. */
 const WEAR_SAIL_FALL = [0.42, 0.96];        // vita persa a cui le vele iniziano a cadere / sono tutte giu' (0.42 = al 58% di vita)
+const WEAR_MAST_UP = [0.08, 0.55];          // riparando: gli alberi iniziano a rialzarsi all'8% di vita e sono dritti al 55%
 const WEAR_SAIL_HOLES = [0.05, 0.8];        // vita persa a cui compaiono i primi buchi / i buchi sono al massimo
 const WEAR_MAST_BEND_AT = [0.26, 0.36];     // vita sotto cui un albero comincia a piegarsi (a caso per albero): il fuoco parte al 40%
 const WEAR_MAST_FALL_AT = [0.26, 0.38];     // vita sotto cui si spezza e crolla: subito dopo l'inizio del fuoco (40%), TUTTI gli alberi
@@ -17996,7 +18111,7 @@ function wearMasts(parts, deckY) {
 }
 function wearMastsReset(W) {
   if (!W || !W.masts) return;
-  for (const m of W.masts) { m.bend = 0; m.t = 0; }
+  for (const m of W.masts) { m.bend = 0; m.t = 0; m.up = false; }
   W.U.uWmB.value.forEach(v => v.set(0, 0, 0, 1));
 }
 function wearBuild(root) {                                  // censimento dei pezzi della nave (una volta sola, al primo danno)
@@ -18077,7 +18192,11 @@ function wearUpdate(root, D, f, dt) {                       // f = vita rimasta 
   for (let i = 0; i < W.masts.length; i++) {                // alberi: nel fuoco si piegano, alcuni cedono e crollano (una volta partiti non si rialzano)
     const m = W.masts[i], was = m.t;
     m.bend += (wearSmooth(0, 1, (m.bendAt - f) / 0.12) - m.bend) * Math.min(1, dt * 0.9);
-    if (m.t > 0 || (m.fallAt >= 0 && f < m.fallAt)) m.t = Math.min(1, m.t + dt / WEAR_MAST_FALL_T);
+    const low = m.fallAt >= 0 && f < m.fallAt;
+    if (D.healT > 0) {                                      // riparazione in corso: l'albero si rialza man mano che torna la vita
+      const stay = clamp((WEAR_MAST_UP[1] - f) / (WEAR_MAST_UP[1] - WEAR_MAST_UP[0]), 0, 1);
+      if (m.t > 0) { m.up = true; if (m.t > stay) m.t = Math.max(stay, m.t - dt * 0.6); }
+    } else if (low || (m.t > 0 && !m.up)) { m.up = false; m.t = Math.min(1, m.t + dt / WEAR_MAST_FALL_T); }
     U.uWmB.value[i].set(WEAR_MAST_BEND * m.bend * (1 + 0.05 * Math.sin(TIME.value * 2.7 + i * 1.9)), m.t * m.t, m.h[0], m.h[1]);   // il crollo accelera
     if (was < 0.85 && m.t >= 0.85 && root.visible !== false && root.userData.dmgPuff) root.userData.dmgPuff();                      // schianto: nuvola
   }
@@ -18201,7 +18320,7 @@ function shipExplode(x, z, K, boss) {                                        // 
 }
 function shipDmgReset(root) {                                                // nave rinata / riparata di colpo: tutto torna a zero
   const D = root.userData.dmg; if (!D) return;
-  D.k = 0; D.ds = 0; D.acc = 0; D.ec = D.ed = D.ef = D.eg = D.fx = 0; D.last = -1; D.sink = 0; D.heel = 0;
+  D.prevF = undefined; D.healT = 0; D.k = 0; D.ds = 0; D.acc = 0; D.ec = D.ed = D.ef = D.eg = D.fx = 0; D.last = -1; D.sink = 0; D.heel = 0;
   const W = root.wear; if (W) { W.fall = 0; wearMastsReset(W); shipSinkPose(root, 0); wearShadows(W, false); wearSwap(W, false); }
   if (D.fl) for (const p of D.fl) { p.on = false; p.sp.visible = false; }
 }
@@ -18210,6 +18329,8 @@ function shipDamage(root, f, dt) {
   const dmg = clamp(1 - f, 0, 1), tgt = f <= 0.4 ? clamp((0.4 - f) / 0.4, 0, 1) : 0;   // dmg = vita persa (0..1) · tgt: 0 = nave sana, 1 = quasi distrutta (fiamme e vele partono al 40%)
   if (!D) { if (dmg <= 0.001) return; D = root.userData.dmg = { k: 0, fx: 0, ds: 0, last: -1, acc: 0, ec: 0, ed: 0, ef: 0, eg: 0, fl: null, sink: 0, heel: 0, sg: Math.random() < 0.5 ? -1 : 1 }; }
   if (tgt === 0 && dmg === 0 && D.k === 0 && D.ds === 0 && D.acc <= 0 && !(D.fl && D.fl.some(p => p.on))) { D.last = f; D.sink = D.heel = 0; wearUpdate(root, D, f, dt); return; }
+  if (D.prevF !== undefined) D.healT = f > D.prevF + 1e-7 ? 0.8 : f < D.prevF - 1e-7 ? 0 : Math.max(0, (D.healT || 0) - dt);   // la vita sta risalendo?
+  D.prevF = f;
   const K = root.scale.x || 1, t = TIME.value, vis = root.visible !== false;
   const lost = D.last >= 0 ? D.last - f : 0; D.last = f; if (lost > 0) D.acc = Math.min(D.acc + lost, 0.3);
   D.ds += (dmg - D.ds) * Math.min(1, dt * (f <= 0 ? 5 : 2.2)); if (dmg === 0 && D.ds < 0.002) D.ds = 0;   // il consumo scorre piano, non a scatti
@@ -18219,7 +18340,7 @@ function shipDamage(root, f, dt) {
   if (vis) {
     let np = 0; while (D.acc >= 0.025 && np < 6) { D.acc -= 0.025; np++; shSpawnPiece(root, K); }   // un pezzo di scafo cade ogni 2,5% di vita tolta
     if (D.acc >= 0.025) D.acc = 0;
-    if (ds > 0.04) {
+    if (ds > 0.04 && !(D.healT > 0)) {
       D.ec += dt * (0.5 + 4 * ds); while (D.ec >= 1) { D.ec--; shSpawnPiece(root, K); }   // ...e lo scafo danneggiato si sgretola da solo, sempre di piu'
       D.ed += dt * (0.8 + 3 * ds); while (D.ed >= 1) {                                    // polvere chiara dallo scafo che cede
         D.ed--; const [x, y, z] = shDeck(root, K, (Math.random() - 0.5) * 84, (Math.random() - 0.5) * 16, 14);
@@ -18304,11 +18425,18 @@ let repairFreeSess = false;
 function toggleRepair() {
   if (repairing) { stopRepair(true); return; }
   if (pHp >= PLAYER_HP_MAX) { toast('La nave è già integra'); return; }
+  const wait = repairLockUntil - performance.now();
+  if (wait > 0) { toast('Sei stato colpito: potrai riparare tra ' + Math.ceil(wait / 1000) + ' s'); return; }
   const free = repairDay().n < FREE_REPAIRS;
   if (!free && gold < 1) { toast('Oro insufficiente per riparare'); return; }
-  repairing = true; repairFreeSess = free;
+  repairing = true; repairFreeSess = free; attacking = false;   // mentre si ripara non si spara
   if (slotBtns.tools) slotBtns.tools.classList.add('sel');
   toast(free ? 'Riparazione GRATUITA in corso (' + (repairDay().n + 1) + '/' + FREE_REPAIRS + ' di oggi)' : 'Riparazione in corso: massimo 3.500 oro per riparare tutta la nave');
+}
+function repairLock() {
+  repairLockUntil = performance.now() + REPAIR_LOCK;
+  const b = slotBtns.tools; if (!b) return;
+  b.classList.add('dim'); setTimeout(() => { if (performance.now() >= repairLockUntil - 50) b.classList.remove('dim'); }, REPAIR_LOCK);
 }
 function updateRepair(dt) {
   if (!repairing) return;
@@ -18318,7 +18446,7 @@ function updateRepair(dt) {
     else toast('Nave riparata');
     repairFreeSess = false; return;
   }
-  const want = Math.min(PLAYER_HP_MAX - pHp, REPAIR_RATE * dt), cost = repairFreeSess ? 0 : want * REPAIR_GOLD;
+  const want = Math.min(PLAYER_HP_MAX - pHp, REPAIR_RATE * (1 + carpBonus()) * dt), cost = repairFreeSess ? 0 : want * REPAIR_GOLD;
   if (gold < cost) { stopRepair(false); toast('Oro finito: riparazione interrotta'); return; }
   gold -= cost; pHp += want; refreshHud();
 }
@@ -18757,6 +18885,8 @@ function runAdminCmd(line) {
       if (parts[1] !== undefined || mm) { if (!ok(n)) return sysMsg('Uso: /mojo 1000'); } else n = 1000;
       addMojo(n); saveGame(true); return sysMsg('+' + fmtNum(n) + ' MOJO');
     }
+    case 'uova':
+      matStock.uovo += ok(n) ? n : 300; saveGame(true); return sysMsg('+' + (ok(n) ? n : 300) + ' Uova di Pet');
     case 'sigillo':
       matStock.sigillo += ok(n) ? n : 1; saveLoot(); return sysMsg("+" + (ok(n) ? n : 1) + " Sigillo dell'Abilità");
     case 'potenziamento':
@@ -18804,7 +18934,7 @@ function runAdminCmd(line) {
       bossPending = true;
       return sysMsg('Il Re degli Spettri sta arrivando');
     default:
-      return sysMsg('Comandi: /perle N  /oro N  /exp N  /livello N  /boss  /boss mostro  /polena rara|epica|leggendaria  /sigillo N  /potenziamento N  /mojo N  /frammenti N  /elite N  /mappa N  /testdelpiratacompletato  /designvalchiria');
+      return sysMsg('Comandi: /perle N  /oro N  /exp N  /livello N  /boss  /boss mostro  /polena rara|epica|leggendaria  /sigillo N  /potenziamento N  /uova N  /mojo N  /frammenti N  /elite N  /mappa N  /testdelpiratacompletato  /designvalchiria');
   }
 }
 /* backup / ripristino dell'account: finestra propria (funziona anche nella schermata di login) */
@@ -19470,15 +19600,16 @@ let storeBought = {};                     // acquisti delle offerte dello Shop (
 /* ============ SISTEMA PET: Drago dei Ghiacci ============
    Exp = stessa del capitano (gainXp, soglie needFor) solo mentre e' evocato · ogni livello +1 punto statistica (HP o Attacco)
    Passivo da evocato: +5% danno cannoni e +1.500 HP nave, a ogni livello +0,1% e +100 HP · spara vampate di fuoco insieme alla nave */
-const PET = { xp: 0, on: false, fire: true, sh: 0, sa: 0, s: 0, hp: 1e9, until: 0 };   // hp: vita attuale (1e9 = piena) · until: fine del cooldown di 5 minuti dopo la morte
+const PET = { own: false, xp: 0, on: false, fire: true, sh: 0, sa: 0, s: 0, hp: 1e9, until: 0 };   // own: il pet esiste solo dopo averlo creato nell'Incubatrice   // hp: vita attuale (1e9 = piena) · until: fine del cooldown di 5 minuti dopo la morte
 const petHpNow = () => Math.min(PET.hp, 10000 + 500 * PET.sh);
-const petSnap = () => ({ xp: PET.xp, on: PET.on, fire: PET.fire, sh: PET.sh, sa: PET.sa, hp: PET.hp, until: PET.until });
-function petLoad(o) { o = o || {}; const n = v => (typeof v === 'number' && v >= 0 ? Math.floor(v) : 0); PET.xp = n(o.xp); PET.sh = n(o.sh); PET.sa = n(o.sa); PET.on = !!o.on; PET.hp = o.hp === undefined ? 1e9 : n(o.hp); PET.until = n(o.until); PET.fire = o.fire !== false; PET.s = 0; }
+const petSnap = () => ({ own: PET.own, xp: PET.xp, on: PET.on, fire: PET.fire, sh: PET.sh, sa: PET.sa, hp: PET.hp, until: PET.until });
+function petLoad(o) { o = o || {}; const n = v => (typeof v === 'number' && v >= 0 ? Math.floor(v) : 0); PET.xp = n(o.xp); PET.sh = n(o.sh); PET.sa = n(o.sa); PET.own = o.own === true || (o.own === undefined && (PET.xp > 0 || PET.sh > 0 || PET.sa > 0 || !!o.on)); PET.on = !!o.on && PET.own; PET.hp = o.hp === undefined ? 1e9 : n(o.hp); PET.until = n(o.until); PET.fire = o.fire !== false; PET.s = 0; }
 const petLv = () => lvlOf(PET.xp, Infinity), petPts = () => petLv().l - 1 - PET.sh - PET.sa;
 const petMaxHp = () => 10000 + 500 * PET.sh, petAtk = () => 100 + 10 * PET.sa;                 // ogni punto: +500 HP oppure +10 attacco
 const petDmg = () => PET.on ? .05 + .001 * (petLv().l - 1) : 0, petHpBonus = () => PET.on ? 1500 + 100 * (petLv().l - 1) : 0;
 function petXp(v) { if (!PET.on) return; const l0 = petLv().l; PET.xp += v; const l1 = petLv().l; if (l1 > l0) { toast('Il Drago dei Ghiacci e\' salito al livello ' + l1 + '! +1 punto statistica'); applyLevelBonus(); } }
 function petEvoca() {
+  if (!PET.own) { toast("Crea il pet nell'Incubatrice"); return; }
   if (!PET.on) { if (PET.until > Date.now()) { toast('Il drago si sta riprendendo: ' + petEvLabel()); return; } PET.until = 0; if (petHpNow() <= 0) PET.hp = petMaxHp(); }
   PET.on = !PET.on; PET.s = 1; applyLevelBonus(); toast(PET.on ? 'Drago dei Ghiacci evocato' : 'Drago dei Ghiacci richiamato');
 }
@@ -19799,6 +19930,7 @@ const petEvLabel = () => { if (PET.on) return 'Richiama'; const r = Math.ceil((P
    I numeri passati a X, Y, R e T sono i pixel dell'immagine di riferimento (la finestra parte da 85,18 ed e' grande 498×479) */
 const petWinEvo = () => !PET.on && PET.until > Date.now() ? petEvLabel() : 'Evoca / Richiama';
 function petWin() {
+  if (!PET.own) { toast("Crea il pet nell'Incubatrice"); return; }
   const L = petLv(), p = petPts(), pct = Math.min(100, L.cur / L.need * 100), off = p > 0 ? '' : ' off';
   const X = x => ((x - 85) / 4.98).toFixed(2), Y = y => ((y - 18) / 4.79).toFixed(2);
   const R = (x, y, w, h) => `left:${X(x)}%;top:${Y(y)}%;width:${(w / 4.98).toFixed(2)}%;height:${(h / 4.79).toFixed(2)}%`;
@@ -19819,7 +19951,7 @@ ${T(333, 260, 'pD', 'Bonus Passivi:')}${T(333, 280, 'pD', `+${dmg}% Danni Cannon
   const ev = w.querySelector('[data-a="e"]');
   (function f() { if (!ev.isConnected) return; const l = petWinEvo(); if (ev.textContent !== l) ev.textContent = l; setTimeout(f, 250); })();   // conto alla rovescia dopo la sconfitta
 }
-{ const st = document.createElement('style'); st.textContent = `#petBtn{position:fixed;left:calc(23px*var(--u,1));bottom:calc(16px*var(--u,1));width:calc(46px*var(--u,1));height:calc(46px*var(--u,1));z-index:30;padding:0;border:2px solid #d2aa4e;border-radius:8px;background:#1d2733;cursor:pointer;pointer-events:auto;display:none}#petBtn canvas{width:100%;height:100%}
+{ const st = document.createElement('style'); st.textContent = `#petBtn{position:fixed;left:calc(23px*var(--u,1));bottom:calc(16px*var(--u,1));width:calc(46px*var(--u,1));height:calc(46px*var(--u,1));z-index:30;padding:0;border:2px solid #d2aa4e;border-radius:8px;background:#1d2733;cursor:pointer;pointer-events:auto;display:none}#petBtn canvas{width:100%;height:100%}#dbar #petBtn{position:static;left:auto;bottom:auto;width:30px;height:30px;flex:none;border:1px solid rgba(214,174,92,.7);border-radius:10px;box-shadow:0 2px 8px rgba(0,0,0,.55)}
 @font-face{font-family:PetFira;font-weight:500;src:url(${PET_FONT}) format('woff')}@font-face{font-family:PetFira;font-weight:400;src:url(${PET_FONT_R}) format('woff')}
 .pW{position:relative;width:min(500px,94vw,calc((100vh - 12px)*1.04));aspect-ratio:498/479;container-type:inline-size;background:url(${PET_UI}) 0 0/100% 100% no-repeat;font-family:PetFira,'Fira Sans',Roboto,Tahoma,sans-serif;font-weight:500;line-height:1;text-align:left}
 .pW>*{position:absolute;box-sizing:border-box;margin:0}
@@ -20132,7 +20264,8 @@ function petMake() {
   petSh.rotation.x = -Math.PI / 2; petSh.renderOrder = 17; petSh.frustumCulled = false; petSh.visible = false; scene.add(petSh);
 }
 function petTick(dt) {
-  const b = petBtn(); b.style.display = ME ? 'block' : 'none';
+  const b = petBtn(); b.style.display = ME && PET.own ? 'block' : 'none';
+  if (!b.parentNode.matches('#dbar,#pleft')) { const d = document.getElementById('dbar') || document.getElementById('pleft'), m = document.getElementById('dmenuBtn') || document.getElementById('pburger'); if (d && m && m.parentNode === d) d.insertBefore(b, m.nextSibling); }   // il pulsante pet sta accanto al tasto Menù (PC, tablet e telefono)
   petFlameTick(dt);
   for (const p of petFr) if (p.on) { p.t += dt; const u = p.t / p.life; if (u >= 1) { p.on = false; p.sp.visible = false; continue; }
     p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; const z = p.s0 + (p.s1 - p.s0) * u * (2 - u); p.sp.position.set(p.x, p.y, p.z); p.sp.scale.set(z, z, 1);
@@ -20210,7 +20343,7 @@ function petTick(dt) {
     if (ok || !tgt || petP.cd < .9) petP.burst -= dt;
   }
 }
-const snapGame = () => JSON.parse(JSON.stringify({ gold, pearls, storeBought, eliteLevel, eliteSkin, valkOwned, valkOn, iceOwned, iceOn, elitePE, cannonStock, cannonMounted, ballStock, ballSel, harpoonStock, harpoonSel, sailStock, sailMounted, keyStock, figStock, figSel, figUp, matStock, helmStock, helmSel, craftCd, mojo, defStock, defOn, pet: petSnap() }));
+const snapGame = () => JSON.parse(JSON.stringify({ gold, pearls, storeBought, eliteLevel, eliteSkin, valkOwned, valkOn, iceOwned, iceOn, elitePE, cannonStock, cannonMounted, ballStock, ballSel, harpoonStock, harpoonSel, sailStock, sailMounted, keyStock, figStock, figSel, figUp, matStock, helmStock, helmSel, carpStock, carpSel, craftCd, mojo, defStock, defOn, pet: petSnap() }));
 const SAVE_DEFAULT = JSON.stringify(snapGame());
 function applyGame(o) {
   petLoad(o.pet);
@@ -20225,6 +20358,7 @@ function applyGame(o) {
   figSel = o.figSel && FIG_TYPES[o.figSel] && figStock[o.figSel] > 0 ? o.figSel : null;
   for (const k in figUp) figUp[k] = clamp((o.figUp && o.figUp[k]) | 0, 0, UPG_MAX);
   num(helmStock, o.helmStock); helmSel = o.helmSel && HELM_TYPES[o.helmSel] && helmStock[o.helmSel] > 0 ? o.helmSel : null;
+  num(carpStock, o.carpStock); carpSel = o.carpSel && CARP_TYPES[o.carpSel] && carpStock[o.carpSel] > 0 ? o.carpSel : null;
   for (const k in craftCd) craftCd[k] = o.craftCd && +o.craftCd[k] > 0 ? +o.craftCd[k] : 0;
 }
 let lastSaveStr = '';
@@ -20353,7 +20487,7 @@ function applyLevelBonus() {
   const max = Math.round(LV_BASE_HP * (1 + LV_HP_BONUS * (plvl - 1))) + eliteStat().hp + figBonus().hp + petHpBonus(), diff = max - PLAYER_HP_MAX;
   if (diff) {
     PLAYER_HP_MAX = max; if (pHp > 0) pHp = clamp(pHp + diff, 1, max);
-    REPAIR_RATE = max / 12; REPAIR_GOLD = 3500 / max;                       // la riparazione completa resta massimo 3.500 oro
+    REPAIR_RATE = max / REPAIR_SECS; REPAIR_GOLD = 3500 / max;                       // la riparazione completa resta massimo 3.500 oro
   }
   refreshHud();
 }
@@ -21137,7 +21271,7 @@ function pvpSelect(uid) {
   const o = NET.others.get(uid); if (!o) return;
   if (selNpc) { selNpc.sel = false; selNpc = null; }
   attacking = false; selPvp = uid; pvpTags();
-  toast('Bersaglio: ' + pvpName(o) + ' (Liv ' + o.lvl + ') — premi Cannone per attaccare');
+  toast('Bersaglio: ' + pvpName(o) + ' (Liv ' + o.lvl + ') — ' + TAP2 + ' o premi Cannone per attaccare');
 }
 function pvpFire() {                                   // pulsante Cannone con un capitano selezionato
   const o = NET.others.get(selPvp);
@@ -21183,7 +21317,8 @@ function pvpShoot(o) {
 function pvpHitMe(v, att) {                            // sono io il bersaglio: schivata del mio timone, poi danno
   if (!PVP_ON || isDead || !att || pvpFriend(att)) return;
   const a = Math.round(+v.a); if (!(a > 0) || a > 99999) return;
-  const now = performance.now(); if (now - (PVP.last[v.u] || -1e9) < 300) return; PVP.last[v.u] = now;   // niente raffiche impossibili
+  const now = performance.now(); if (now - (PVP.last[v.u] || -1e9) < 300) return; PVP.last[v.u] = now;
+  atkSeen('p' + v.u, { uid: v.u });   // niente raffiche impossibili
   if (Math.hypot(att.x - state.x, (att.z - state.z) * SIN_E) > 2000) return;                          // troppo lontano per aver sparato davvero
   const r = damagePlayer(a, pvpName(att));             // -1 = schivato (timone) · altrimenti il danno incassato (scudo compreso)
   if (r === undefined) return;
@@ -21872,8 +22007,19 @@ const seaEl = $('#sea'), touches = new Map();
 let pinch = null, lastOrder = 0, drag = null;
 const panKeys = new Set();
 const PAN_KEYS = { arrowleft: 'l', a: 'l', arrowright: 'r', d: 'r', arrowup: 'u', w: 'u', arrowdown: 'd', s: 'd' };
+let lastPick = { k: null, t: 0 };
+function pickTarget(key, select, already) {            // un clic seleziona; due clic ravvicinati sullo stesso nemico attaccano
+  const now = performance.now(), dbl = lastPick.k === key && now - lastPick.t < 450;
+  lastPick = dbl ? { k: null, t: 0 } : { k: key, t: now }; lastOrder = now;
+  if (!already) select();
+  if (dbl) playerFire();
+}
 function orderAt(e, pick) {
-  if (pick) { const n = npcAt(e); if (n) { lastOrder = performance.now(); selectNpc(n); return; } const ft = fortAt(e); if (ft != null) { lastOrder = performance.now(); selectFort(ft); return; } const u = pvpAt(e); if (u) { lastOrder = performance.now(); pvpSelect(u); return; } }
+  if (pick) {
+    const n = npcAt(e); if (n) return pickTarget(n, () => selectNpc(n), selNpc === n);
+    const ft = fortAt(e); if (ft != null) return pickTarget('f' + ft, () => selectFort(ft), FORT.sel === ft);
+    const u = pvpAt(e); if (u) return pickTarget('p' + u, () => pvpSelect(u), selPvp === u);
+  }
   lastOrder = performance.now();
   const s = ppu();
   setCourse(cam.x + (e.clientX - window.innerWidth / 2) / s, cam.z + (e.clientY - window.innerHeight / 2) / (s * SIN_E));
@@ -22496,7 +22642,7 @@ body.phone #pleft,body.phone #pright{display:flex;align-items:center;gap:4px}
 body.phone #pleft{justify-self:start}body.phone #pright{justify-self:end}
 body.phone #hud #pdock #row2{position:static;width:auto;display:flex;gap:2px}
 body.phone #hud #pdock #row2 .slot{flex:none;width:var(--s);height:var(--s);padding:0}
-body.phone #hud #pdock #helm,body.phone #pburger,body.phone #pchatbtn{position:static;width:40px;height:40px;flex:none;display:flex;align-items:center;justify-content:center;border:1px solid #c29c4a;border-radius:6px;background:radial-gradient(#5c4220,#120c06);color:#ffe3a0;font-size:21px;padding:0}
+body.phone #hud #pdock #helm,body.phone #pburger,body.phone #pchatbtn,body.phone #hud #pdock #petBtn{position:static;width:40px;height:40px;flex:none;display:flex;align-items:center;justify-content:center;border:1px solid #c29c4a;border-radius:6px;background:radial-gradient(#5c4220,#120c06);color:#ffe3a0;font-size:21px;padding:0}
 body.phone #hud #pdock #wallet{position:static;height:40px;flex-direction:column;justify-content:center;align-items:flex-start;gap:0;padding:0 5px}
 body.phone #hud #pdock #wallet .res{height:18px;font-size:10px}
 body.phone #hud #pdock #fragMenu{height:40px;padding:0 5px}
@@ -22551,8 +22697,8 @@ body.phone #hud #pbars .bar{height:10px}
 body.phone #hud #pbars .bar span{font-size:8px;line-height:9px}
 body.phone #pleft{grid-area:1/1/3/2}body.phone #pright{grid-area:1/3/3/4}
 body.phone #hud #pdock #row2{grid-area:2/2}
-body.phone #hud #pdock #helm,body.phone #pburger,body.phone #pchatbtn,body.phone #hud #pdock #wallet,body.phone #hud #pdock #fragMenu{height:34px}
-body.phone #hud #pdock #helm,body.phone #pburger,body.phone #pchatbtn{width:34px}
+body.phone #hud #pdock #helm,body.phone #pburger,body.phone #pchatbtn,body.phone #hud #pdock #petBtn,body.phone #hud #pdock #wallet,body.phone #hud #pdock #fragMenu{height:34px}
+body.phone #hud #pdock #helm,body.phone #pburger,body.phone #pchatbtn,body.phone #hud #pdock #petBtn{width:34px}
 body.phone #hud #pdock #wallet .res{height:15px}
 body.phone #pmenu{bottom:calc(100% + 4px);max-height:calc(100vh - 80px)}
 /* telefono: finestre adattate in altezza */
@@ -22608,8 +22754,8 @@ body.phone.winopen #fsBtn{display:none}
 body.phone #pdock{left:50%;right:auto;width:max-content;max-width:100%;transform:translateX(-50%);border:1px solid #b8924a;border-bottom:0;border-radius:8px 8px 0 0;row-gap:1px;padding-top:1px;padding-bottom:calc(1px + env(safe-area-inset-bottom));padding-left:3px;padding-right:3px;--s:clamp(26px,calc((100vw - 300px)/8),32px)}
 body.phone #hud #pbars .bar{height:8px}
 body.phone #hud #pbars .bar span{font-size:7px;line-height:7px}
-body.phone #hud #pdock #helm,body.phone #hud #pdock #pburger,body.phone #pchatbtn,body.phone #hud #pdock #wallet,body.phone #hud #pdock #fragMenu{height:30px}
-body.phone #hud #pdock #helm,body.phone #hud #pdock #pburger,body.phone #pchatbtn{width:30px}
+body.phone #hud #pdock #helm,body.phone #hud #pdock #pburger,body.phone #pchatbtn,body.phone #hud #pdock #petBtn,body.phone #hud #pdock #wallet,body.phone #hud #pdock #fragMenu{height:30px}
+body.phone #hud #pdock #helm,body.phone #hud #pdock #pburger,body.phone #pchatbtn,body.phone #hud #pdock #petBtn{width:30px}
 body.phone #hud #pdock #wallet .res{height:13px;font-size:9px}
 body.phone #pmenu{left:0}
 /* telefono: via la barra dietro il menu, oro/perle e barra d'azione. Restano solo i pulsanti, direttamente sul mare */
@@ -22795,6 +22941,14 @@ body:not(.phone) #hud #shipTag .stRow b,body:not(.phone) #hud #shipTag .stRow .g
 #cdr .sk.bl{left:-12px;top:424px}
 #cdr .sk.br{right:auto;left:408px;top:424px}
 #cdr #cdrSay{left:20px;top:452px;width:450px}
+body:has(#cdr.on) #fortPan{display:none}
+#cdr #cdrGo{left:498px;width:196px}
+#cdr .cdrX10{position:absolute;left:702px;top:449px;z-index:4;display:flex;align-items:center;justify-content:center;gap:6px;width:92px;height:48px;border:3px solid #6e5524;border-radius:10px;background:linear-gradient(#7a5632,#5a3a20 50%,#6a4528);box-shadow:inset 0 0 0 2px #e2c46a,0 5px 10px #000b;color:#f2dfaa;font-size:20px;text-shadow:0 2px 0 #2a1608;cursor:pointer;user-select:none;-webkit-user-select:none}
+#cdr .cdrX10 input{width:22px;height:22px;margin:0;accent-color:#1fbf55;cursor:pointer}
+#cdr #cdrList{padding:0 6px 0 8px;background:repeating-linear-gradient(to bottom,transparent 0 31px,rgba(85,55,24,.5) 31px 32px) local}
+#cdr .cdrRow{height:auto;min-height:32px;gap:8px;font-size:16px;line-height:15px;white-space:normal}
+#cdr .cdrRow span{flex:1;min-width:0;overflow:visible;text-overflow:clip}
+#cdr .cdrRow .cdrIc{width:27px;height:27px}
 
 /* ---------- SHOP (premium): schede in legno, non blu ---------- */
 #hud #st .stOffer,#hud #st .stPack{border:2px solid #a67c36;background:linear-gradient(#4a321a,#2a1a0c);box-shadow:inset 0 0 0 1px #2a1409}
@@ -22812,6 +22966,25 @@ body:not(.phone) #hud #shipTag .stRow b,body:not(.phone) #hud #shipTag .stRow .g
 #hud #st .stDuo .stTxt li i{width:clamp(22px,7.6cqw,38px);height:clamp(22px,7.6cqw,38px);padding:3px}
 #hud #st .stOffers{grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
 
+</style>
+<style id="soloPC">
+/* ===== SOLO PC (mouse): mirino, barre HP/EP piu' grandi del 10% senza scudo e BP, ricompensa in alto grande e semitrasparente ===== */
+@media (hover:hover) and (pointer:fine){
+html body:not(.phone) #sea{cursor:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20width%3D%2724%27%20height%3D%2724%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27none%27%3E%3Cg%20stroke%3D%27%23000%27%20stroke-opacity%3D%27.75%27%20stroke-width%3D%273.4%27%20stroke-linecap%3D%27round%27%3E%3Ccircle%20cx%3D%2712%27%20cy%3D%2712%27%20r%3D%276.5%27/%3E%3Cpath%20d%3D%27M12%202v5M12%2017v5M2%2012h5M17%2012h5%27/%3E%3C/g%3E%3Cg%20stroke%3D%27%23ffd35a%27%20stroke-width%3D%271.5%27%20stroke-linecap%3D%27round%27%3E%3Ccircle%20cx%3D%2712%27%20cy%3D%2712%27%20r%3D%276.5%27/%3E%3Cpath%20d%3D%27M12%202v5M12%2017v5M2%2012h5M17%2012h5%27/%3E%3C/g%3E%3Ccircle%20cx%3D%2712%27%20cy%3D%2712%27%20r%3D%271.4%27%20fill%3D%27%23ff3b2f%27/%3E%3C/svg%3E") 12 12,crosshair}
+html body:not(.phone) #hud #vs,html body:not(.phone) #hud #bp{display:none!important}
+html body:not(.phone) #hud #hp{left:-5px;top:8px;width:168px;height:14.5px}
+html body:not(.phone) #hud #ep{left:204px;top:8px;width:171px;height:14.5px}
+html body:not(.phone) #hud #hp span,html body:not(.phone) #hud #ep span{font-size:10.4px;line-height:12.5px}
+html body:not(.phone) #lootLine>span{font-size:18px!important;line-height:1.35;padding:6px 14px!important;background:rgba(10,8,4,.34)!important;text-shadow:0 1px 2px #000,0 0 4px #000,0 0 2px #000}
+html body:not(.phone) #lootLine{gap:9px!important}
+html body:not(.phone) #lootLine>button{font-size:17px!important;padding:7px 17px!important}
+}
+/* ===== riquadro ricompense a destra (tutti i dispositivi): piu' a sinistra e sfondo semitrasparente ===== */
+html body #miniLoot{right:calc(210px*var(--u,1))}
+html body.phone #miniLoot{right:140px}
+html body #miniLoot>div{background:rgba(10,8,4,.34);text-shadow:0 1px 2px #000,0 0 3px #000,0 0 2px #000}
+html body #miniLoot span.pic{background:rgba(20,16,31,.3)}
+html body #miniLoot small{color:#e4ddca}
 </style>
 <style id="barraAzioniSottile">
 /* barra delle azioni: 10% piu' piccola, con contorno semi lucido */
