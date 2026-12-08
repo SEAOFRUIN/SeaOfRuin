@@ -2952,7 +2952,7 @@ function fortSkull(root) {
     s.onBeforeRender = () => { s.material.opacity = clamp(.6 + .22 * Math.sin(TIME.value * 2.3 + i * 1.9) + .1 * Math.sin(TIME.value * 7.1 + i * 3), 0, 1); };
     return s;
   });
-  let flip = null; const V3 = new THREE.Vector3();
+  let flip = null; const V3 = new THREE.Vector3(), SH = new THREE.Vector3(), ink = new THREE.Matrix4(), base = spr.position.clone();
   const volta = f => {                                                       // specchia il teschio (e gli occhi) quando serve
     flip = f; tex.repeat.x = f ? -1 : 1; tex.offset.x = f ? 1 : 0; spr.center.set(f ? 1 - SK.cx / SK.W : SK.cx / SK.W, (SK.H - SK.cy) / SK.H);
     for (const s of eyes) s.center.set(.5 - (f ? -1 : 1) * s.userData.o[0] / E, .5 - s.userData.o[1] / E);
@@ -2961,6 +2961,15 @@ function fortSkull(root) {
   spr.onBeforeRender = (r, sc, cam) => {                                     // guarda verso l'uscita della laguna (a -z dell'isola): nel gioco la camera non gira e non si specchia mai
     cam.getWorldDirection(V3); let ph = Math.atan2(-Math.sin(th), -Math.cos(th)) - Math.atan2(-V3.x, -V3.z); ph = Math.atan2(Math.sin(ph), Math.cos(ph));
     if (ph < -.2 && !flip) volta(true); else if (ph > .2 && flip) volta(false);
+    /* lo sprite e' una cartolina rivolta alla camera: la parte sotto il centro della laguna finisce sotto il livello del suolo e il terreno la tagliava (mento e denti sparivano).
+       Con la camera ortogonale basta avvicinarlo alla camera lungo la visuale: a schermo non cambia nulla, ma resta davanti al suolo. */
+    if (cam.isOrthographicCamera) {
+      const sinE = Math.max(.25, Math.abs(V3.y)), cot = Math.sqrt(Math.max(0, 1 - V3.y * V3.y)) / sinE;
+      ink.copy(root.matrixWorld).invert();
+      SH.copy(V3).multiplyScalar(-1).transformDirection(ink).multiplyScalar((SK.H - SK.cy) * SK.u * cot * 1.1 + 2);
+      spr.position.copy(base).add(SH);
+      for (const e of eyes) e.position.copy(base).add(SH);                   // anche i bagliori degli occhi, altrimenti finiscono dietro al teschio
+    }
   };
 }
 function fortMake3D() {
@@ -11488,7 +11497,7 @@ const shipSwell = {
 };
 const fx = createFx(scene);
 
-const VMAX = 150, CAM_D = 2200, ZMIN = PHONE_DEV ? 0.41 : 0.30, ZMAX = 1.0, ZKNOB = 0;   // ZMIN = visuale più lontana (più basso = si va più lontano): PC 0.30, telefono 0.41 (2 punti piu' vicino di 0.39) · ZMAX = zoom massimo (avvicinamento alla nave): 1.0
+const VMAX = 150, CAM_D = 2200, ZMIN = PHONE_DEV ? 0.41 : 0.35, ZMAX = 1.0, ZKNOB = 0;   // ZMIN = visuale più lontana (più basso = si va più lontano): PC 0.35 (5 punti più vicino di 0.30), telefono 0.41 (2 punti piu' vicino di 0.39) · ZMAX = zoom massimo (avvicinamento alla nave): 1.0
 /* ---------- NAVI ELITE: Elite 1 è la nave di partenza. Cambia qui i valori. ----------
    Bonus di ogni livello Elite (un oggetto per livello): hp = punti vita in più, speed = nodi in più,
    cd = secondi in meno tra due colpi, dmg = danno dei cannoni in più (percentuale), critChance = probabilità di colpo critico, critDmg = danno critico in più (si somma al 50% base). */
@@ -12340,7 +12349,7 @@ function makeNpc(t, tx, X, Z) {
   const ring = document.createElement('div'); ring.className = 'nring'; npcBox.appendChild(ring);
   return {
     t, x: X, z: Z, heading: npcRng() * PI2, v: 0, path: [], wait: npcRng() * 3, queued: false,
-    hp: t.hp, maxHp: t.hp, speed: t.speed * (t.still ? 1 : 0.8) * (0.9 + npcRng() * 0.2),
+    hp: Math.round(t.hp * 0.70), maxHp: Math.round(t.hp * 0.70), speed: t.speed * (t.still ? 1 : 0.8) * (0.9 + npcRng() * 0.2),
     face: 1, shownFace: 1, rot: 0, sd, cx, cy, lift: S.water * sd / COS_E, topUp: S.topUp * sd,
     tx, mat, sprite, root, hb, fill, txt, shownHp: -1, on: false,
     ring, ringOn: false, sel: false, aggro: false, fireT: 0, dying: 0, dead: false, respawn: 0,
@@ -15485,8 +15494,10 @@ function makeNpc3D(t, X, Z) {
   };
 }
 /* equilibrio: mostri marini -10% di vita, boss mostro -15% (tutte le mappe) */
+/* tutti i dispositivi: vita di navi e mostri (boss compresi) -30% rispetto a prima. Cambia NPC_HP_K per regolare (0.70 = -30%, 0.60 = -40%) */
+const NPC_HP_K = 0.70;
 const MONSTER_HP_K = 0.90, MBOSS_HP_K = 0.85;
-function npcHp(t) { const k = t.mboss ? MBOSS_HP_K : t.still ? MONSTER_HP_K : 1; return k === 1 ? t.hp : Math.round(t.hp * k / 50) * 50; }
+function npcHp(t) { const k = (t.mboss ? MBOSS_HP_K : t.still ? MONSTER_HP_K : 1) * NPC_HP_K; return Math.max(50, Math.round(t.hp * k / 50) * 50); }
 function spawnMonsters() {
   
   if (NW.on && !NW.spawning) return;                    // online: i mostri li crea l'host
@@ -18527,11 +18538,11 @@ function placeLabels() {
   const hw = w / 2 / s, hh = h / 2 / (s * SIN_E);
   for (let c = Math.max(MAP.c0, Math.ceil(xToCol(cam.x - hw))); c <= Math.min(MAP.c1, Math.floor(xToCol(cam.x + hw))); c++) {
     const px = w / 2 + (colToX(c) - cam.x) * s;
-    if (px > 26 * uiScale && px < w - 8) put(String(c), px, (document.body.classList.contains('phone') ? 8.5 : 43.5) * uiScale);
+    if (px > 26 * uiScale && px < w - (document.body.classList.contains('phone') ? 8 : 100 * uiScale)) put(String(c), px, (document.body.classList.contains('phone') ? 8.5 : 9) * uiScale);
   }
   for (let r = Math.max(MAP.r0, Math.ceil(zToRow(cam.z - hh))); r <= Math.min(MAP.r1, Math.floor(zToRow(cam.z + hh))); r++) {
     const py = h / 2 + (rowToZ(r) - cam.z) * SIN_E * s;
-    if (py > (document.body.classList.contains('phone') ? 24 : 59) * uiScale && py < h - (document.body.classList.contains('phone') ? 6 * uiScale : (window.pDockH || 18 * uiScale))) put(rowName(r), 8 * uiScale, py);
+    if (py > (document.body.classList.contains('phone') ? 24 : 26) * uiScale && py < h - (document.body.classList.contains('phone') ? 6 * uiScale : (window.pDockH || 18 * uiScale))) put(rowName(r), 8 * uiScale, py);
   }
   for (let i = n; i < labelPool.length; i++) labelPool[i].style.display = 'none';
 }
@@ -20223,9 +20234,30 @@ function loadGame(a) {                                                      // p
   lastSaveStr = JSON.stringify(snapGame()); clampMounted(); refreshBalls(); refreshHarpoons(); refreshDef(); cdrBadge(); cdrCount();
 }
 let stDirty = false;
+/* ---------- dove ho lasciato la nave: mappa e posizione stanno nell'account (anche online), non nel dispositivo ---------- */
+function trackSail() {
+  if (!ME || isDead || state.paused) return;
+  if (!Number.isFinite(state.x) || !Number.isFinite(state.z)) return;
+  const o = ME.sail, x = Math.round(state.x), z = Math.round(state.z);
+  if (o && o.m === curMap && o.x === x && o.z === z) return;
+  ME.sail = { m: curMap, x, z, h: Math.round(state.heading * 100) / 100, t: Date.now() }; stDirty = true;
+}
+function restoreSail(a) {                                                   // all'accesso: la nave riparte dalla mappa e dal punto in cui l'account l'aveva lasciata
+  const s = a && a.sail;
+  if (!s || !Number.isFinite(s.x) || !Number.isFinite(s.z)) return;
+  const i = s.m | 0;
+  if (i < 0 || i >= ATLAS_CARDS.length) return;
+  if (i !== curMap) { if (!mapOpen(i)) return; goMap(i); }                  // altra mappa (anche da un altro dispositivo): si cambia mappa senza ricaricare
+  if (s.x < MAP.x0 || s.x > MAP.x1 || s.z < MAP.z0 || s.z > MAP.z1) return;
+  if (world.clearance(s.x, s.z) < 28) return;                              // punto non libero: resta all'ingresso della mappa
+  state.x = s.x; state.z = s.z; if (Number.isFinite(s.h)) state.heading = s.h;
+  state.v = 0; state.turn = 0; state.path = []; cam.follow = true;
+}
+setInterval(trackSail, 10000);
 const stAdd = (k, v) => { if (!ME || !(v > 0)) return; const t = ME.st || (ME.st = {}); t[k] = (t[k] || 0) + v; stDirty = true; };   // statistiche del profilo
 function saveGame(force) {
   if (!ME) return;
+  if (force) trackSail();
   if (stDirty) { stDirty = false; DB.set('sor_acc', ACC); }
   const str = JSON.stringify(snapGame()); if (!force && str === lastSaveStr) return;
   lastSaveStr = str; ME.save = JSON.parse(str); DB.set('sor_acc', ACC);
@@ -20485,7 +20517,7 @@ function openRank(tab = 'exp') {
   const authFields = () => authMode === 'reg' ? { u: $('#ru'), e: $('#rem'), p: $('#rp') } : { u: $('#au'), e: null, p: $('#ap') };
   const clearPw = () => { $('#ap').value = $('#rp').value = $('#rem').value = ''; };
   const setMode = m => { authMode = m; $('#aerr').textContent = ''; if (m !== 'reg') { $('#ru').value = ''; $('#rem').value = ''; $('#rp').value = ''; } };
-  const enter = a => { ME = a; loadGame(a); syncLoot(); totalXp = a.xp || 0; lastRk = -1; syncXp(); applyLevelBonus(); pHp = PLAYER_HP_MAX; if (!LS_OK) toast('Il browser non salva i dati: usa /esporta per fare un backup'); checkRank(); refreshQuests(); DB.set('sor_last', a.name); au.classList.add('off'); state.paused = false; refreshHud(); toast('Benvenuto a bordo, capitano ' + a.name + '!'); tutorialMaybeStart(); };
+  const enter = a => { ME = a; loadGame(a); syncLoot(); totalXp = a.xp || 0; lastRk = -1; syncXp(); applyLevelBonus(); pHp = PLAYER_HP_MAX; try { restoreSail(a); } catch (e) { console.warn('restoreSail', e); } if (!LS_OK) toast('Il browser non salva i dati: usa /esporta per fare un backup'); checkRank(); refreshQuests(); DB.set('sor_last', a.name); au.classList.add('off'); state.paused = false; refreshHud(); toast('Benvenuto a bordo, capitano ' + a.name + '!'); tutorialMaybeStart(); };
   const submitLocal = () => {
     const f = authFields(), name = f.u.value.trim(), pw = f.p.value, key = name.toLowerCase(), err = m => { $('#aerr').textContent = m; };
     if (!/^[\p{L}\p{N}_ .-]{3,16}$/u.test(name)) return err('Il nome nave deve avere 3-16 caratteri: lettere, numeri, spazio, _ . -');
@@ -20782,7 +20814,7 @@ function netGot(snap) {
   if (!o) {
     o = { mesh: shipModelFor(eliteOf(uid)).clone(), skin: eliteOf(uid), tag: document.createElement('div'), x: v.x, z: v.z, h: v.h || 0, name: document.createElement('b'), lv: document.createElement('span') };
     o.tag.style.cssText = 'position:absolute;left:0;top:0;display:flex;gap:6px;white-space:nowrap;transform-origin:0 0;pointer-events:none;font:bold 13px Tahoma,sans-serif;color:#ffd0c0;text-shadow:-.8px 0 0 #000,.8px 0 0 #000,0 -.8px 0 #000,0 .8px 0 #000,0 0 2px #000,0 1px 2px #000';
-    o.tag.append(o.name, o.lv); $('#labels').appendChild(o.tag); scene.add(o.mesh); NET.others.set(uid, o);
+    o.tag.className = 'plTag'; o.tag.append(o.name, o.lv); $('#labels').appendChild(o.tag); scene.add(o.mesh); NET.others.set(uid, o);
   }
   o.to = { x: v.x, z: v.z, h: +v.h || 0 }; o.seen = Date.now();
   { const sk = eliteOf(uid); if (o.skin !== sk) { wearDispose(o.mesh); scene.remove(o.mesh); o.mesh = shipModelFor(sk).clone(); o.skin = sk; scene.add(o.mesh); o.vis = undefined; } }
@@ -21950,7 +21982,7 @@ function placeFog() {
 
 /* ---------- ridimensionamento e ciclo principale ---------- */
 let renderPR = 0;
-const GFX = PHONE_DEV ? { basso: 1.25, medio: 1.75, alto: 2.5, massimo: 3, ultra: 4 } : TABLET_DEV ? { basso: 1.25, medio: 1.75, alto: 2.5 } : { basso: 2, medio: 3, alto: 5 };   // tablet: prima 2 / 3 / 5 (troppo pesante per le GPU mobili)   // telefono: prima 2 / 2.5 / 3 (troppo pesante)
+const GFX = PHONE_DEV ? { basso: 1.25, medio: 1.75, alto: 2.5, massimo: 3, ultra: 4 } : TABLET_DEV ? { basso: 1.25, medio: 1.75, alto: 2.5 } : { basso: 2, medio: 3, alto: 4 };   // PC: massimo x4 (prima x5) · tablet: prima 2 / 3 / 5 (troppo pesante per le GPU mobili)   // telefono: prima 2 / 2.5 / 3 (troppo pesante)
 /* RISOLUZIONE AUTOMATICA calibrata per piattaforma.
    Misura gli FPS REALI (finestre di ~1,2 s) e interviene SOLO se restano sotto la soglia del dispositivo: PC e tablet < 58 fps, smartphone < 30 fps
    (con "Limite 30 immagini/s" attivo la soglia scende a 26). Abbassa il pixelRatio a piccoli passi (4-15%, più grandi solo se si è molto sotto)
@@ -22622,6 +22654,8 @@ body.phone #pdock #wallet,body.phone #pdock .plab{text-shadow:0 1px 2px #000,0 0
 #hud #shipTag .stRow .rk{width:23px;height:23px;image-rendering:auto}   /* rango grande: le immagini sono 144/512 px, quindi restano nitide e con tutti i dettagli anche a schermo ad alta densità */
 #hud #shipTag .stRow{gap:6px}
 #hud #shipTag .stRow span{font-size:10px}
+/* PC e tablet: nome e tag di gilda (es. [ITA]) sopra le navi -20% (13px -> 10.4px) */
+body:not(.phone) #hud #shipTag .stRow b,body:not(.phone) #hud #shipTag .stRow .gtag,body:not(.phone) .botTag .stRow b,body:not(.phone) .botTag .stRow .gtag,body:not(.phone) .plTag b,body:not(.phone) .plTag .gtag{font-size:10.4px}
 .botTag .stRow{display:flex;align-items:center;justify-content:center;gap:6px}.botTag .rk{width:23px;height:23px;margin:0;image-rendering:auto}.botTag span{color:#9fe3ff;font-size:10px}
 </style>
 <style>
@@ -22834,8 +22868,11 @@ body.phone #hud #pdock #row2 .slot{border-color:rgba(222,188,108,.9)}
 body:not(.phone) #topbar{background:none;pointer-events:none;height:36px}
 body:not(.phone) #topbar:after{display:none}
 body:not(.phone) #bandTop{display:none}
-#dbar{position:absolute;left:8px;top:3px;z-index:4;display:flex;align-items:center;gap:8px;pointer-events:none}
+body:not(.phone) #bandLeft{top:calc(16px*var(--u))}
+#dbar{position:absolute;left:calc(78px*var(--u,1));top:auto;bottom:calc(8px*var(--u,1));scale:var(--u,1);transform-origin:0 100%;z-index:4;display:flex;align-items:center;gap:8px;pointer-events:none}
 #dbar>*{pointer-events:auto}
+/* in basso niente barre dietro a oro, perle e frammenti: solo le icone e i numeri */
+body:not(.phone) #dbar #wallet,body:not(.phone) #dbar #fragMenu{background:none!important;border:0!important;box-shadow:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
 body:not(.phone) #dbar #wallet{position:static;left:auto;top:auto;height:30px;background:linear-gradient(rgba(42,31,16,.82),rgba(10,6,3,.86));-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
 body:not(.phone) #dbar #fragMenu{height:30px;background:linear-gradient(rgba(42,31,16,.82),rgba(10,6,3,.86));-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
 #dmenuBtn,#dchatbtn,body:not(.phone) #topbar #fsBtn{display:flex;align-items:center;justify-content:center;height:30px;border:1px solid rgba(214,174,92,.7);border-radius:10px;background:linear-gradient(rgba(58,42,22,.88),rgba(16,10,5,.9));color:#ffe3a0;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,236,170,.25);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);transition:filter .12s,border-color .12s,transform .12s}
@@ -22856,11 +22893,11 @@ body:not(.phone) #topbar #fsBtn svg{width:16px;height:16px}
 #dmenuBtn:hover,#dchatbtn:hover,body:not(.phone) #topbar #fsBtn:hover{filter:brightness(1.25)}
 #dmenuBtn:active,#dchatbtn:active,body:not(.phone) #topbar #fsBtn:active{transform:scale(.96)}
 #dmenuBtn:focus-visible,#dchatbtn:focus-visible,#dmenu button:focus-visible{outline:2px solid #ffd35a;outline-offset:2px}
-#dmenu{position:absolute;left:8px;top:40px;z-index:6;padding:10px;border-radius:16px;border:1px solid rgba(214,174,92,.55);
+#dmenu{position:absolute;left:calc(78px*var(--u,1));top:auto;bottom:calc(46px*var(--u,1));scale:var(--u,1);z-index:6;padding:10px;border-radius:16px;border:1px solid rgba(214,174,92,.55);
   background:linear-gradient(155deg,rgba(26,34,46,.95),rgba(9,13,19,.96));
   box-shadow:0 18px 44px rgba(0,0,0,.6),0 0 0 1px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,236,170,.2);
   -webkit-backdrop-filter:blur(12px) saturate(1.2);backdrop-filter:blur(12px) saturate(1.2);
-  transform-origin:24px -6px;opacity:0;visibility:hidden;pointer-events:none;transform:translateY(-8px) scale(.96);
+  transform-origin:0 100%;opacity:0;visibility:hidden;pointer-events:none;transform:translateY(8px) scale(.96);
   transition:opacity .16s ease,transform .18s cubic-bezier(.2,.8,.3,1),visibility 0s linear .18s}
 #dmenu.on{opacity:1;visibility:visible;pointer-events:auto;transform:none;transition:opacity .16s ease,transform .18s cubic-bezier(.2,.8,.3,1),visibility 0s}
 body #hud #dmenu #menu{position:static;left:auto;top:auto;transform:none;display:grid;grid-template-columns:repeat(4,78px);gap:6px}
@@ -22901,13 +22938,13 @@ body #hud #dmenu #menu .grp i canvas,body #hud #dmenu #menu .grp i img,body #hud
     btn.type = 'button'; btn.setAttribute('aria-haspopup', 'true'); btn.setAttribute('aria-expanded', 'false'); btn.setAttribute('aria-controls', 'dmenu');
     btn.innerHTML = BURGER + '<span>Menù</span>';
     bar.appendChild(btn); if (wallet) bar.appendChild(wallet); if (frag) bar.appendChild(frag);
-    top.insertBefore(bar, top.firstChild);
+    hud.appendChild(bar);   // in basso a sinistra: lascia libera la fascia in alto per i numeri delle coordinate
     panel.setAttribute('role', 'group'); panel.setAttribute('aria-label', 'Menù di gioco');
     panel.appendChild(menu); menu.appendChild(exit);
     menu.querySelectorAll('button').forEach(function (b) {
       var l = document.createElement('span'); l.className = 'dlab'; l.textContent = NAMES[b.title] || b.title || 'Esci'; b.appendChild(l);
     });
-    top.appendChild(panel);
+    hud.appendChild(panel);
     function setOpen(on) { panel.classList.toggle('on', on); btn.setAttribute('aria-expanded', on ? 'true' : 'false'); }
     btn.addEventListener('click', function () { btn.blur(); setOpen(!panel.classList.contains('on')); });
     menu.addEventListener('click', function (e) { if (e.target.closest('button')) setOpen(false); });
